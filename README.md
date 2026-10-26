@@ -56,17 +56,31 @@ Clues can also say "NOT on the north wall" etc. A start-up check validates every
 1. The croissant hides in one of **6 colored containers** (cupboards, cabinets or crates). The Clue Keepers hold 2 or 3 short clues (like "it is right next to the sink" or "it is NOT the red cupboard"). The Mapper knows which cupboard is next to what, so clues and map have to be combined. Guide the Runner there and press **Space / E**.
    Don't brute-force it: a wrong cupboard is noisy (**+25 alarm**) and puts the guard cat on **alert for 8 seconds** (faster, fewer pauses, longer view).
 2. **The door has a keypad lock (3 digits).** Three sticky notes 📝 lie around the kitchen. The Runner reads one by standing on it and pressing Space / E. Each note shows a **symbol** (🍓 🐟 🌙 ⭐ 🍄 🔔), and everybody sees it once it is read. Only the Clue Keeper's decoder card knows which digit each symbol stands for. The code is the digits in note order 1, 2, 3. The Runner stands near the door, presses Space / E to open the keypad and types it in. A wrong code is loud: **+15 alarm** and the keypad is blocked for 3 seconds.
-3. With the croissant AND the open door, every Runner has to step into the **EXIT**.
-4. The cat sees a Runner if they stand in its (invisible to the Lookout) view cone with a clear line of sight. Hide inside a 📦 box and it can't.
-5. The alarm fills while a Runner is seen (30% per second, +15% for every extra Runner seen at the same time) and cools down slowly (2% per second) when nobody is seen. Alarm at 100%, or the timer running out, and you lose.
+3. With the croissant AND the open door, the Runner **carrying the croissant** steps into the **EXIT** and you win. Other Runners may leave too, but they don't have to.
+4. The cat sees a Runner if they stand in its (invisible to the Lookout) view cone with a clear line of sight. It only senses you all around when you're right next to it (0.4 tiles), so you can sneak behind it. Hide inside a 📦 box and it can't see you at all.
+5. When the cat first spots someone it shows ❓ for half a second: duck away and nothing happens. After that it shows ❗ and **chases** that Runner. Being chased costs nothing: the cat (3.0 tiles/s) is slower than a Runner (3.8), and it gives up after 1.5 s without seeing you (hiding in a 📦 box counts) or after 8 s. Only a **touch** raises the alarm (+34 with one Runner). Then the cat sits down for 3 s to wash its paws, walks back to its route and ignores everyone for 2 s.
+6. The alarm only goes up from touches, wrong containers and wrong codes, and it never cools down. Alarm at 100%, or the timer running out, and you lose.
 
 ### More Runners
 
 Roles go round in a circle: Runner, Clue Keeper, Mapper, Lookout, Runner, Clue Keeper, ...
 So with 5 players the 5th is a **second Runner**, with 9 players a third, with 13 a fourth.
 Every Runner has their own flashlight and sees only that; the specialists see all the flashlights at once, with each Runner's name and a colored ring.
-The croissant is carried by whoever opens the right cupboard, the code and the alarm are shared, and **everybody has to get out**. A Runner who is out is safe and can help on Meet.
-Every extra Runner adds 40 seconds to the 5:00 timer.
+The croissant is carried by whoever opens the right cupboard, the code and the alarm are shared, and **only the carrier has to get out**. A Runner who is out is safe and can help on Meet. If a Runner without the croissant loses their connection, they just leave the room and the round goes on.
+Every extra Runner adds 40 seconds to the 5:00 timer, and the cat gets gentler:
+
+| Runners | Cat view range | Cone | Alarm per touch | Patrol |
+| --- | --- | --- | --- | --- |
+| 1 | 4.2 tiles | wide | +34 (3 touches = busted) | the whole route, in a loop |
+| 2 | 3.6 | narrower | +30 | 3 neighbouring stops, back and forth |
+| 3 | 3.2 | narrower | +25 | 3 neighbouring stops, back and forth |
+| 4+ | 3.0 | narrowest | +25 | 3 neighbouring stops, back and forth |
+
+On alert (after a wrong container) the cat patrols 1.25x faster and chases 1.1x faster (still slower than a Runner). The numbers live in `public/room.js` (`crowd` and the chase settings above it).
+
+### Who has what
+
+Above the maps, the 🧩 **Team** strip shows every player and exactly what they hold (for example `📜 clues 1/2 · 🔢 🍓🐟🌙`, `🗺️ map`, `🔭 radar`). Runner chips light up red while the cat chases them, and when they carry the croissant. A pill lists the containers that already turned out empty.
 
 ### The Lookout's radar
 
@@ -74,7 +88,7 @@ The Lookout no longer sees the cat's red view cone. Their live view is a green b
 
 Roles rotate every round ("Next round" button). With 3 players: Runner, Clue Keeper, Mapper+Lookout.
 With 2 players: Runner and one player who sees every specialist screen. With 1 player (solo test) you are the Runner and also see every specialist screen.
-With more than 3 specialists, clues, decoder cards and map labels are split between players, so they have to talk even more.
+With 2+ Clue Keepers, the clues and the decoder card are split in two halves (a 3rd keeper gets a copy). Every Mapper sees the full map.
 
 ## Controls (Runner)
 
@@ -93,7 +107,7 @@ WASD or arrow keys to move. Space or E opens a cupboard, reads a sticky note, or
 
 ## Testing
 
-`node test/sim.js` (add `--quick` for a faster run). `CCH_DEBUG=1` enables test mode; `CCH_ROOM=kitchen:3` forces a room and layout (debug only).
+`node test/sim.js` (add `--quick` for a faster run). `CCH_DEBUG=1` enables test mode (the cat is blind unless `CCH_CAT=1`); `CCH_ROOM=kitchen:3` forces a room and layout (debug only).
 
 ## Known limits of v0.3
 

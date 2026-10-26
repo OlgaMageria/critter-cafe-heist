@@ -156,6 +156,27 @@ function spawnWaypoint(room) {
   return best;
 }
 
+// The room for one round: a copy of the layout with the cat tuned to the number of Runners.
+// With a "zone" the cat only walks a few neighbouring route points, back and forth
+// (the same straight lines the validator already checked), and the rest of the room is calm.
+function tuneRoom(room, runnerCount) {
+  const c = room.crowd[Math.min(runnerCount, room.crowd.length) - 1];
+  const tuned = Object.assign({}, room, {
+    guard: Object.assign({}, room.guard, { range: c.range, half: c.half }),
+    touchPenalty: c.touchPenalty
+  });
+  const n = room.route.length, len = room.zoneLength;
+  if (!c.zone || n <= len) return tuned;
+  const zones = [];
+  for (let i = 0; i < n; i++) {
+    const route = [];
+    for (let k = 0; k < len; k++) route.push(room.route[(i + k) % n]);
+    const z = Object.assign({}, tuned, { route, routeLoop: false });
+    if (spawnWaypoint(z).dist >= 4.5) zones.push(z);
+  }
+  return zones.length ? zones[Math.floor(Math.random() * zones.length)] : tuned;
+}
+
 // ----- fairness checks (used by the tests, and logged at server start) -----
 function validateRoom(room, makeClues) {
   const problems = [];
@@ -248,4 +269,4 @@ function pickRoom(prev) {
   return getRoom(p.key, p.index);
 }
 
-module.exports = { THEMES, LIST, buildRoom, validateRoom, getRoom, pickRoom, spawnWaypoint };
+module.exports = { THEMES, LIST, buildRoom, validateRoom, getRoom, pickRoom, spawnWaypoint, tuneRoom };

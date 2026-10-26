@@ -106,6 +106,14 @@ async function scenario(n) {
     ok(syms.size === SYMBOLS.length, 'decoder cards together cover all ' + SYMBOLS.length + ' symbols');
   }
   if (n > 1) ok(runners.every(c => !c.start.role.advisors.length), 'runners hold no specialist info');
+  const advs = cs.flatMap(c => c.start.role.advisors || []);
+  ok(advs.filter(a => a.type === 'clue').every(a => a.parts <= 2 && a.decParts <= 2), 'clues and decoder are split in at most 2 parts');
+  ok(advs.filter(a => a.type === 'map').every(a => a.parts === 1), 'every Mapper sees every label');
+  const team = cs[0].start.team;
+  ok(team.length === n && team.filter(t => !t.isRunner && t.types.length).every(t => t.holds.length === t.types.length), 'team board lists what every specialist holds');
+  ok(!JSON.stringify(team).match(/"digit"|"statements"/), 'team board leaks no clue texts or digits');
+  const crowd = R.crowd[Math.min(expectedRunners, R.crowd.length) - 1];
+  ok(R.guard.range === crowd.range && R.touchPenalty === crowd.touchPenalty, 'the cat is tuned for ' + expectedRunners + ' runner(s): range ' + R.guard.range);
   ok(cs[0].start.timeLimit === R.timeLimit + R.extraRunnerTime * (expectedRunners - 1), 'time limit grows with the number of runners');
 
   // ----- movement (runner with index 0 starts at the first start spot) -----
@@ -151,6 +159,62 @@ async function scenario(n) {
   cs[0].send({ t: 'again' });
   await sleep(200);
   ok(!cs.some(c => c.end), 'round is still running');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// the cat with its eyes on (CCH_CAT=1): being spotted is free, only a touch costs alarm
+async function catFlow() {
+  console.log('\n--- cat: spot, chase, touch ---');
+  const c = client('Cat0'); await c.ready; await sleep(150);
+  c.send({ t: 'start' }); await sleep(500);
+  R = c.start.room;
+  let alWhileWatched = 0, watchedSeen = false;
+  // keep standing right on top of the cat until it has made up its mind and grabbed us
+  for (let i = 0; i < 40 && !c.toasts.some(t => t.includes('caught')); i++) {
+    const s = c.last;
+    if (s.rs[0].w) { watchedSeen = true; alWhileWatched = Math.max(alWhileWatched, s.al); }
+    const spot = [[0, 0], [0.2, 0], [-0.2, 0], [0, 0.2], [0, -0.2]].map(([dx, dy]) => ({ x: s.gx + dx, y: s.gy + dy })).find(p => !isBlocked(p.x, p.y));
+    if (spot) c.send({ t: 'tp', x: spot.x, y: spot.y });
+    await sleep(60);
+  }
+  ok(watchedSeen && alWhileWatched === 0, 'the cat shows ? first, and that costs no alarm');
+  ok(c.toasts.some(t => t.includes('is chasing')), 'the cat starts a chase');
+  ok(c.toasts.some(t => t.includes('caught')), 'the cat catches a runner it touches');
+  await sleep(200);
+  ok(Math.abs(c.last.al - R.touchPenalty) < 0.01, 'a touch costs exactly ' + R.touchPenalty + ' alarm (alarm=' + c.last.al + ')');
+  ok(c.last.gs === 1, 'the cat sits down after a touch');
+  await sleep(1500);
+  ok(Math.abs(c.last.al - R.touchPenalty) < 0.01, 'the alarm neither grows nor cools while the cat sits');
+  c.ws.close(); await sleep(200);
+}
+
+// 9 players, 3 runners: the croissant carrier gets out alone and that wins the round
+async function carrierFlow() {
+  console.log('\n--- carrier flow: 9 players, 3 runners ---');
+  const cs = [];
+  for (let i = 0; i < 9; i++) { const c = client('C' + i); cs.push(c); await c.ready; await sleep(30); }
+  await sleep(150);
+  cs[0].send({ t: 'start' });
+  await sleep(500);
+  R = cs[0].start.room;
+  const dbg = cs[0].start.debug;
+  const runners = cs.filter(c => c.start.role.isRunner);
+  ok(runners.length === 3, '3 runners');
+  const C = runners.find(c => c.idx() === 2);
+  const tp = async (x, y) => { C.send({ t: 'tp', x, y }); await sleep(150); };
+  for (const nt of R.notes) { await tp(nt.x, nt.y); C.send({ t: 'interact' }); await sleep(150); }
+  const padSpot = standAtKeypad();
+  await tp(padSpot.x, padSpot.y); C.send({ t: 'interact' }); await sleep(150);
+  C.send({ t: 'code', code: dbg.code }); await sleep(200);
+  ok(C.last.ul === 1, 'runner 3 unlocks the door');
+  const spot = standAt(cupCenter(R.solids.find(s => s.id === dbg.truth)));
+  await tp(spot.x, spot.y); C.send({ t: 'interact' }); await sleep(200);
+  ok(C.last.car === 2, 'runner 3 carries the croissant');
+  await tp(R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2); await sleep(300);
+  ok(C.last.rs.filter(r => !r.o).length === 0 || cs.every(c => c.end), 'runner 3 is out');
+  ok(cs.every(c => c.end && c.end.win), 'the round is won while runners 1 and 2 are still inside');
+  ok(cs[0].end && cs[0].end.runnerName === 'C' + cs.indexOf(C), 'the end screen names the carrier');
   cs.forEach(c => c.ws.close());
   await sleep(200);
 }
@@ -275,6 +339,30 @@ function unitTests() {
   ok(seen.size === 15, 'all 15 layouts come up at random (' + seen.size + ' seen in 600 rounds)');
   ok(repeats === 0, 'the same layout never comes twice in a row');
 
+  console.log('\n--- cat tuned to the number of runners ---');
+  let badZone = 0, zoned = 0, total = 0;
+  for (const r of Rooms.LIST) {
+    const room = Rooms.getRoom(r.key, r.index);
+    for (let n = 1; n <= 4; n++) {
+      for (let i = 0; i < 10; i++) {
+        const t = Rooms.tuneRoom(room, n);
+        total++;
+        if (t.guard.range !== room.crowd[n - 1].range) badZone++;
+        if (n === 1 && (t.route !== room.route || t.routeLoop === false)) badZone++;
+        if (t.routeLoop === false) {
+          zoned++;
+          // the zone is a run of neighbouring route points, so every leg is one the validator checked
+          const k = room.route.indexOf(t.route[0]);
+          if (t.route.some((p, j) => p !== room.route[(k + j) % room.route.length])) badZone++;
+          if (Rooms.spawnWaypoint(t).dist < 4.5) badZone++;
+        }
+      }
+    }
+  }
+  ok(badZone === 0, 'tuned rooms keep valid routes and the right cat settings');
+  ok(zoned > total * 0.6, 'with 2+ runners the cat patrols a zone (' + zoned + ' of ' + total + ' tuned rooms)');
+  ok(Rooms.getRoom('kitchen', 0).route.length > Rooms.getRoom('kitchen', 0).zoneLength, 'tuning never changes the cached room');
+
   console.log('\n--- door code generator ---');
   let badDoor = 0;
   for (let i = 0; i < 1000; i++) {
@@ -296,11 +384,14 @@ function unitTests() {
     URL = 'ws://localhost:' + port + '/ws';
     const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', ...env } });
     await sleep(700);
-    if (label === 'flow') await doorFlow(); else await scenario(label);
+    if (label === 'flow') await doorFlow(); else if (label === 'carrier') await carrierFlow();
+    else if (label === 'cat') await catFlow(); else await scenario(label);
     srv.kill();
   };
   try {
-    for (const n of [1, 2, 3, 4, 5, 6, 9, 15]) await run(n, {});
+    for (const n of [1, 2, 3, 4, 5, 6, 9, 11, 15]) await run(n, {});
+    await run('carrier', {});
+    await run('cat', { CCH_CAT: '1', CCH_ROOM: 'kitchen:0' });
     // the whole door flow in every single layout of every room
     const only = quick ? Rooms.LIST.filter((_, i) => i % 5 === 0) : Rooms.LIST;
     for (const r of only) {

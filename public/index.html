@@ -13,7 +13,7 @@ html,body{margin:0}
 body{font-family:'Fredoka','Trebuchet MS',system-ui,sans-serif;color:var(--ink);min-height:100vh;
   background:radial-gradient(circle at 15% 8%,#ffd9e6 0,transparent 38%),radial-gradient(circle at 88% 18%,#d6efff 0,transparent 38%),
   radial-gradient(rgba(255,255,255,.7) 3px,transparent 3px) 0 0/30px 30px,#fff1de;}
-#app{max-width:1180px;margin:0 auto;padding:14px 16px 40px}
+#app{max-width:1800px;margin:0 auto;padding:14px 16px 40px}
 .hidden{display:none!important}
 .brand{display:flex;align-items:center;gap:10px;justify-content:center;margin:6px 0 14px}
 .brand h1{margin:0;font-size:34px;letter-spacing:.5px}
@@ -54,16 +54,24 @@ input[type=text]{font:inherit;font-size:20px;padding:10px 14px;border-radius:14p
 @keyframes lootpulse{0%,100%{transform:scale(1);box-shadow:0 4px 0 var(--ink),0 0 0 0 rgba(255,200,40,.8)}50%{transform:scale(1.06);box-shadow:0 4px 0 var(--ink),0 0 18px 6px rgba(255,200,40,.85)}}
 .bigcro{font-size:44px;line-height:1;float:right;filter:drop-shadow(0 3px 0 rgba(74,51,40,.25))}
 .layout{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start}
-.layout.solo{grid-template-columns:minmax(0,860px);justify-content:center}
+/* the Runner's map grows as big as the window allows (16:10, leaving room for the HUD) */
+.layout.solo{grid-template-columns:minmax(0,min(1500px,calc((100vh - 230px) * 1.6)));justify-content:center}
 .layout.solo #panels{display:none}
 .panels{display:flex;flex-direction:column;gap:16px}
 canvas{width:100%;height:auto;display:block;border-radius:14px;border:3px solid var(--ink);background:#fff}
 .shared canvas{transition:box-shadow .15s}
 .shared.seen canvas{box-shadow:0 0 0 5px var(--tomato),0 0 26px 8px rgba(255,90,90,.7)}
+.shared.watched canvas{box-shadow:0 0 0 5px #ffb020,0 0 22px 6px rgba(255,176,32,.6)}
 .clue ul{margin:6px 0 0;padding:0;list-style:none}
 .clue li{background:#fff7cf;border:3px solid var(--ink);border-radius:14px;padding:10px 14px;margin-bottom:10px;font-size:19px;font-weight:500;box-shadow:0 3px 0 rgba(74,51,40,.2)}
-.team{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;justify-content:center}
+.team{display:flex;flex-wrap:wrap;gap:8px;margin:-4px 0 14px;align-items:center}
+.team .head{font-weight:700;font-size:16px;margin-right:2px}
 .team .chip{font-size:14px;padding:4px 10px}
+.team .chip .hold{font-weight:500;color:#7a5c4d}
+.team .chip.carry{background:#ffd54a}
+.team .chip.spotted{background:var(--tomato);color:#fff}
+.team .chip.spotted .hold{color:#fff}
+.team .chip.gone{opacity:.55}
 #toast{position:fixed;top:14px;left:50%;transform:translate(-50%,-20px);opacity:0;pointer-events:none;z-index:20;
   background:#fff;border:3px solid var(--ink);border-radius:16px;padding:10px 18px;font-weight:600;font-size:18px;
   box-shadow:0 5px 0 rgba(74,51,40,.3);transition:all .25s;max-width:92vw;text-align:center}
@@ -123,12 +131,12 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     </div>
     <p id="waitNote" class="note hidden">Waiting for the host to start the heist…</p>
     <ul class="rules">
-      <li>One player is the <b>Runner</b> and sneaks around as their chosen animal. Everyone else is a specialist with a <b>private screen</b>. With 5 or more players, the 5th (and 9th, 13th) player is a <b>Runner</b> too, and every Runner has to get out.</li>
+      <li>One player is the <b>Runner</b> and sneaks around as their chosen animal. Everyone else is a specialist with a <b>private screen</b>. With 5 or more players, the 5th (and 9th, 13th) player is a <b>Runner</b> too. The more Runners, the sleepier the guard cat.</li>
       <li>📜 <b>Clue Keeper</b> has clues about which of the 6 colored containers (cupboards, cabinets or crates) hides the golden croissant (wrong guesses make noise!) and a decoder card for the door code.</li>
       <li>🗺️ <b>Mapper</b> sees the whole kitchen. 🔭 <b>Lookout</b> sees the guard cat only as a fuzzy radar blip plus its patrol route.</li>
       <li>🚪 The exit has a 🔢 keypad lock. Three sticky notes 📝 hide the code as symbols: the Runner reads them, the Clue Keeper decodes them.</li>
       <li>🎲 Every round is a <b>random room</b> (the Kitchen, the Back Office or the Storeroom) with a <b>random layout</b>, so nobody can learn the map by heart.</li>
-      <li>Talk on Meet! Get the croissant, crack the code, and get every Runner out before the alarm fills up. Roles rotate every round.</li>
+      <li>Talk on Meet! Get the croissant, crack the code, and get the Runner carrying the 🥐 out before the alarm fills up. The cat shows ❓ when it's unsure: duck away fast! If it chases you, run or hide: only its touch raises the alarm. Roles rotate every round.</li>
     </ul>
   </section>
 
@@ -144,8 +152,10 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
       <span class="pill" id="roomPill"></span>
       <span class="pill" id="notesPill"></span>
       <span class="pill" id="doorPill"></span>
+      <span class="pill hidden" id="checkedPill"></span>
       <span class="pill hidden" id="outPill"></span>
     </div>
+    <div class="team" id="team"></div>
     <div class="layout" id="layout">
       <div class="card shared" id="sharedCard">
         <h3 id="sharedTitle">👀 What the Runner sees</h3>
@@ -154,7 +164,6 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
       </div>
       <div class="panels" id="panels"></div>
     </div>
-    <div class="team" id="team"></div>
   </section>
 </div>
 
@@ -208,9 +217,11 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
   const sharedCtx = setupCanvas(sharedCanvas);
 
   function setupCanvas(c) {
-    c.width = D.W * 2; c.height = D.H * 2;
+    // sharp on big and high-DPI screens now that the maps are drawn larger
+    const k = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
+    c.width = D.W * k; c.height = D.H * k;
     const ctx = c.getContext('2d');
-    ctx.scale(2, 2);
+    ctx.scale(k, k);
     return ctx;
   }
   function show(name) {
@@ -320,7 +331,8 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     $('#sharedTitle').textContent = isRunner ? '👀 Your flashlight view' : (many ? '👀 What the Runners see' : '👀 What the Runner sees');
     $('#hint').textContent = isRunner
       ? 'Move: WASD or arrow keys. Space or E: open a ' + noun + ', read a 📝 sticky note, or use the 🔢 keypad by the door. A wrong ' + noun + ' is noisy and puts the cat on alert! Hide in 📦 boxes when it looks your way.'
-        + (many ? ' Your teammates are Runners too: everybody has to get out.' : '')
+        + ' If the cat shows ❓ it is not sure yet: get out of its sight! If it chases you, run (you are faster) or hide in a box: only its touch raises the alarm.'
+        + (many ? ' Your teammates are Runners too: only the one carrying the 🥐 has to get out.' : '')
       : me.spectator ? 'You are watching this round. Click Join next round when the host starts again.'
       : 'This is what the ' + (many ? 'Runners see' : 'Runner sees') + '. Only the ' + (many ? 'Runners' : 'Runner') + ' can move, so guide them over Meet! 🎧';
 
@@ -375,11 +387,17 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     });
     const solo = adv.length === 0;
     $('#layout').classList.toggle('solo', solo);
-    // team chips
+    // team board: who is who and exactly which piece of the puzzle they hold
     const tb = $('#team'); tb.innerHTML = '';
+    const head = document.createElement('span'); head.className = 'head'; head.textContent = '🧩 Team:';
+    tb.appendChild(head);
+    runnerChips = [];
     (m.team || []).forEach(t => {
-      const roles = t.isRunner ? 'Runner' : t.types.map(x => TYPE_LABEL[x]).join(' + ');
-      const c = chipHTML({ avatar: t.avatar, name: t.name + ' · ' + (roles || 'Spectator') }, t.isRunner ? 'runner' : '');
+      const c = chipHTML({ avatar: t.avatar, name: t.name }, t.isRunner ? 'runner' : '');
+      const hold = document.createElement('span'); hold.className = 'hold';
+      hold.textContent = t.isRunner ? 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '') : holdText(t);
+      c.appendChild(hold);
+      if (t.isRunner) runnerChips[t.runnerIndex] = c;
       tb.appendChild(c);
     });
     refreshRunnerUI();
@@ -387,6 +405,15 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     show('game');
   }
 
+  let runnerChips = [];
+  function holdText(t) {
+    if (!t.holds || !t.holds.length) return t.types.map(x => TYPE_LABEL[x]).join(' + ') || 'Spectator';
+    return t.holds.map(h => {
+      if (h.type === 'clue') return '📜 clues' + (h.parts > 1 ? ' ' + (h.part + 1) + '/' + h.parts : '') + ' · 🔢 ' + h.syms.join('');
+      if (h.type === 'map') return '🗺️ map';
+      return '🔭 ' + [h.route ? 'route' : '', h.radar ? 'radar' : ''].filter(Boolean).join(' + ');
+    }).join(' · ');
+  }
   function myOut() { return !!(S && S.rs && myIdx >= 0 && S.rs[myIdx] && S.rs[myIdx].o); }
   function refreshRunnerUI() {
     const on = !!(me && me.isRunner) && !ended && !myOut();
@@ -409,14 +436,28 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     const dp = $('#doorPill');
     dp.textContent = s.ul ? '🔓 Door lock open' : '🔒 Door needs a 3-digit code';
     dp.classList.toggle('good', !!s.ul);
+    // with several Runners: who has the croissant (only they need to get out)
     const op = $('#outPill');
-    const n = runnersInfo.length;
-    if (n > 1) {
-      const out = (s.rs || []).filter(r => r.o).length;
+    const carrier = s.cro && runnersInfo[s.car];
+    if (runnersInfo.length > 1 && carrier) {
       op.classList.remove('hidden');
-      op.textContent = '🏁 Runners out: ' + out + '/' + n;
-      op.classList.toggle('good', out === n);
+      op.textContent = '🥐 ' + carrier.avatar + ' ' + carrier.name + ' has it: get them out!';
     } else op.classList.add('hidden');
+    // containers already opened (empty ones), so nobody opens them twice
+    const cp = $('#checkedPill');
+    const empty = Object.keys(s.op || {}).filter(id => s.op[id] === 'empty');
+    cp.classList.toggle('hidden', !empty.length);
+    if (empty.length) {
+      const solids = D.getRoom().solids;
+      cp.textContent = '🔍 Empty: ' + empty.map(id => { const c = solids.find(x => x.id === id); return c ? c.name : id; }).join(', ');
+    }
+    // live Runner status on the team board
+    (s.rs || []).forEach((r, i) => {
+      const c = runnerChips[i]; if (!c) return;
+      c.classList.toggle('carry', !!(s.cro && s.car === i));
+      c.classList.toggle('spotted', !!r.s);
+      c.classList.toggle('gone', !!r.o);
+    });
   }
 
   let croAt = null;
@@ -443,6 +484,8 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     updateHud(m);
     const mine = myIdx >= 0 && m.rs[myIdx] ? m.rs[myIdx].s : m.seen;
     $('#sharedCard').classList.toggle('seen', !!mine);
+    const unsure = myIdx >= 0 && m.rs[myIdx] ? m.rs[myIdx].w : m.gw;
+    $('#sharedCard').classList.toggle('watched', !mine && !!unsure);
     if (myOut()) { closePad(); $('#hint').textContent = '🎉 You made it out! Cheer on your teammates and help them over Meet.'; }
     refreshRunnerUI();
   }
@@ -459,8 +502,8 @@ body.pad-open .dpad,body.pad-open .actbtn{display:none!important}
     ended = true; closePad(); clearInputs(); send({ t: 'input', dx: 0, dy: 0 }); refreshRunnerUI();
     const who = m.runnerName;
     let title, text;
-    if (m.win) { title = '🥐 Heist success!'; text = who + (m.runnerCount > 1 ? ' all escaped' : ' escaped') + ' with the golden croissant with ' + fmt(m.tl) + ' left. Great teamwork!'; }
-    else if (m.reason === 'alarm') { title = '🚨 Busted!'; text = 'The guard cat caught ' + who + '. The alarm is blaring!'; }
+    if (m.win) { title = '🥐 Heist success!'; text = who + ' escaped with the golden croissant with ' + fmt(m.tl) + ' left. Great teamwork!'; }
+    else if (m.reason === 'alarm') { title = '🚨 Busted!'; text = 'Too much noise and too many paws: the alarm is blaring!'; }
     else if (m.reason === 'time') { title = '⏰ Time\'s up!'; text = 'The cafe opened for the day before the croissant got out.'; }
     else { title = '🔌 Runner disconnected'; text = who + ' lost their connection, so this round was called off.'; }
     $('#endTitle').textContent = title; $('#endText').textContent = text;

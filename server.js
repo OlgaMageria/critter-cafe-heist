@@ -10,6 +10,7 @@ const Rooms = require('./rooms/index.js');
 const { makeClues } = require('./clues.js');
 const { makeDoor } = require('./door.js');
 const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + code peek allowed
+const CAT_SEES = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode
 
 const PORT = process.env.PORT || 3000;
 const PUB = path.join(__dirname, 'public');
@@ -78,6 +79,9 @@ function broadcastLobby() {
 }
 
 // ---------- roles & clues ----------
+// 1-3 players: one Runner. 4+ players: one Runner per 4 players (rounded up).
+const runnerCount = n => (n <= 3 ? 1 : Math.ceil(n / 4));
+
 // 1 player: solo test. 2-3 players: one Runner, the rest share the specialist jobs.
 // 4+ players: roles cycle Runner, Clue Keeper, Mapper, Lookout, Runner, Clue Keeper, ...
 // so the 5th player is a second Runner, the 9th a third, and so on.
@@ -115,21 +119,20 @@ function assign(order, rot, clues, decoder) {
     for (const t of (types.get(p.id) || [])) {
       const k = holders[t].length;
       const j = holders[t].indexOf(p.id);
-      const parts = Math.min(k, 3);
-      const part = j % parts;
       if (t === 'clue') {
-        // clues are split between Clue Keepers (never more parts than there are clues)
-        const cp = Math.min(k, clues.length);
+        // clues are split between at most 2 Clue Keepers (a 3rd keeper gets a copy of set 1)
+        const cp = Math.min(k, clues.length, 2);
         const cpart = j % cp;
         let st = clues.filter((_, i) => i % cp === cpart);
         if (!st.length) st = [clues[cpart % clues.length]];
-        // the door-code decoder card is split between Clue Keepers too
-        const dp = Math.min(k, 3);
+        // the door-code decoder card is split in two halves as well
+        const dp = Math.min(k, 2);
         const dpart = j % dp;
         const dec = decoder.filter((_, i) => i % dp === dpart);
         role.advisors.push({ type: 'clue', parts: cp, part: cpart, statements: st, decoder: dec, decParts: dp, decPart: dpart });
       } else if (t === 'map') {
-        role.advisors.push({ type: 'map', parts, part, labelIds: labelable.filter((_, i) => i % parts === part) });
+        // every Mapper sees every label: with a big team there is enough talking already
+        role.advisors.push({ type: 'map', parts: 1, part: 0, labelIds: labelable });
       } else {
         const showRoute = k === 1 || j % 2 === 0;
         const showLive = k === 1 || j % 2 === 1;
@@ -139,6 +142,13 @@ function assign(order, rot, clues, decoder) {
     roles.set(p.id, role);
   }
   return { runnerIds, roles };
+}
+
+// what a specialist holds, without the secrets: shown to the whole team
+function holding(a) {
+  if (a.type === 'clue') return { type: 'clue', part: a.part, parts: a.parts, syms: a.decoder.map(d => d.sym) };
+  if (a.type === 'lookout') return { type: 'lookout', route: a.showRoute, radar: a.showLive };
+  return { type: a.type };
 }
 
 // ---------- game ----------
@@ -160,6 +170,46 @@ function losClear(x0, y0, x1, y1) {
   }
   return true;
 }
+// is this tile free floor (inside the room, no furniture)?
+function freeTile(tx, ty) {
+  if (tx < 1 || ty < 1 || tx > R.W - 2 || ty > R.H - 2) return false;
+  return !R.solids.some(s => tx >= s.x && tx < s.x + s.w && ty >= s.y && ty < s.y + s.h);
+}
+// where to walk next to get from (x, y) to (tx, ty) around the furniture: the centre of the
+// next tile on the shortest 4-way tile path (a straight line to it stays on those two tiles)
+function stepToward(x, y, tx, ty) {
+  const sx = Math.floor(x), sy = Math.floor(y), ex = Math.floor(tx), ey = Math.floor(ty);
+  if (sx === ex && sy === ey) return { x: tx, y: ty };
+  const key = (a, b) => a + ',' + b;
+  const from = new Map([[key(sx, sy), null]]);
+  const queue = [[sx, sy]];
+  while (queue.length) {
+    const [cx, cy] = queue.shift();
+    if (cx === ex && cy === ey) break;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = cx + dx, ny = cy + dy, k = key(nx, ny);
+      if (from.has(k) || !freeTile(nx, ny)) continue;
+      from.set(k, [cx, cy]); queue.push([nx, ny]);
+    }
+  }
+  let cur = [ex, ey];
+  if (!from.has(key(ex, ey))) return { x: tx, y: ty }; // no path (should not happen): head straight for it
+  while (from.get(key(cur[0], cur[1]))[0] !== sx || from.get(key(cur[0], cur[1]))[1] !== sy) cur = from.get(key(cur[0], cur[1]));
+  return { x: cur[0] + 0.5, y: cur[1] + 0.5 };
+}
+function moveGuard(gd, p, step) {
+  const dx = p.x - gd.x, dy = p.y - gd.y, d = Math.hypot(dx, dy);
+  if (d < 1e-6) return;
+  const k = Math.min(1, step / d);
+  gd.x += dx * k; gd.y += dy * k;
+  gd.base = Math.atan2(dy, dx);
+}
+// the chase is over: the cat walks back to the closest stop of its route, and ignores everyone for a moment
+function stopChase(gd) {
+  let best = 0;
+  R.route.forEach((p, i) => { if (Math.hypot(p.x - gd.x, p.y - gd.y) < Math.hypot(R.route[best].x - gd.x, R.route[best].y - gd.y)) best = i; });
+  gd.mode = 'return'; gd.next = best; gd.target = null; gd.calm = R.calmTime;
+}
 const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; };
 
 function startGame() {
@@ -170,6 +220,7 @@ function startGame() {
   if (DEBUG && process.env.CCH_ROOM) { const [k, i] = process.env.CCH_ROOM.split(':'); R = Rooms.getRoom(k, +i); } // test mode: force a layout
   else R = Rooms.pickRoom(lastRoom);
   lastRoom = { key: R.id, index: R.layoutIndex };
+  R = Rooms.tuneRoom(R, runnerCount(order.length)); // a gentler cat when there are more Runners
   cupboards = R.solids.filter(s => s.kind === 'cupboard');
   let truth = null, clues = null;
   for (const c of shuffle(cupboards)) { clues = makeClues(R, c.id); if (clues) { truth = c.id; break; } }
@@ -177,7 +228,8 @@ function startGame() {
   const door = makeDoor();
   const { runnerIds, roles } = assign(order, rotation++, clues, door.decoder);
   const idx = Rooms.spawnWaypoint(R).index; // start the patrol as far from the runners as possible
-  const next = (idx + 1) % R.route.length;
+  const dir = R.routeLoop || idx < R.route.length - 1 ? 1 : -1;
+  const next = (idx + dir + R.route.length) % R.route.length;
   const base = Math.atan2(R.route[next].y - R.route[idx].y, R.route[next].x - R.route[idx].x);
   const gx = R.route[idx].x, gy = R.route[idx].y;
   game = {
@@ -190,13 +242,15 @@ function startGame() {
     team: order.map(p => ({
       id: p.id, name: p.name, avatar: p.avatar,
       isRunner: runnerIds.includes(p.id),
-      types: (roles.get(p.id).advisors || []).map(a => a.type)
+      runnerIndex: runnerIds.indexOf(p.id),
+      types: (roles.get(p.id).advisors || []).map(a => a.type),
+      holds: (roles.get(p.id).advisors || []).map(holding) // what everyone holds, for the team board
     })),
     runners: runnerIds.map((id, i) => {
       const st = R.starts[i % R.starts.length];
-      return { id, x: st.x, y: st.y, input: { dx: 0, dy: 0 }, hid: false, seen: false, out: false, lostAt: 0 };
+      return { id, x: st.x, y: st.y, input: { dx: 0, dy: 0 }, hid: false, seen: false, watch: 0, out: false, lostAt: 0 };
     }),
-    guard: { x: gx, y: gy, next, pause: 1.5, scanT: 0, base, ang: base, alert: 0 },
+    guard: { x: gx, y: gy, next, dir, pause: 1.5, scanT: 0, base, ang: base, alert: 0, mode: 'patrol', calm: 0 },
     alarm: 0,
     timeLimit: R.timeLimit + R.extraRunnerTime * (runnerIds.length - 1),
     op: {}, cro: false,
@@ -329,48 +383,89 @@ function update(dt) {
       if (!blocked(rn.x, ny, h)) rn.y = ny;
     }
   }
-  // guard patrol
+  // guard: patrol -> (spots someone) chase -> (touches them) sit -> return to its route
   const gd = g.guard;
   const alert = gd.alert > 0;
   if (alert) gd.alert = Math.max(0, gd.alert - dt);
-  if (gd.pause > 0) {
-    // on alert the guard barely stops and scans faster
-    const k = alert ? 4 : 1;
-    gd.pause -= dt * k; gd.scanT += dt * k;
-    if (gd.pause < 0) gd.pause = 0;
-  } else {
+  gd.calm = Math.max(0, gd.calm - dt);
+  if (gd.mode === 'chase') {
+    const tr = gd.target;
+    // while chasing, the cat keeps its eyes on its target (no cone), until it loses sight of them
+    const track = !tr.out && !tr.hid && Math.hypot(tr.x - gd.x, tr.y - gd.y) <= R.guard.range + 1 && losClear(gd.x, gd.y, tr.x, tr.y);
+    if (track) { gd.tx = tr.x; gd.ty = tr.y; gd.lost = 0; } else gd.lost += dt;
+    gd.chaseT += dt;
+    if (gd.lost > R.chaseLose || gd.chaseT > R.chaseMax || tr.out) stopChase(gd);
+    else moveGuard(gd, stepToward(gd.x, gd.y, gd.tx, gd.ty), R.chaseSpeed * (alert ? 1.1 : 1) * dt);
+  } else if (gd.mode === 'sit') {
+    gd.sit -= dt;
+    if (gd.sit <= 0) stopChase(gd);
+  } else if (gd.mode === 'return') {
     const tg = R.route[gd.next];
-    const ddx = tg.x - gd.x, ddy = tg.y - gd.y;
-    const d = Math.hypot(ddx, ddy);
-    const step = R.guard.speed * (alert ? R.alertSpeed : 1) * dt;
-    if (d <= step) {
-      gd.x = tg.x; gd.y = tg.y; gd.pause = tg.pause; gd.scanT = 0;
-      gd.next = (gd.next + 1) % R.route.length;
-      const nt = R.route[gd.next];
-      gd.base = Math.atan2(nt.y - gd.y, nt.x - gd.x);
+    const step = R.guard.speed * dt;
+    if (Math.hypot(tg.x - gd.x, tg.y - gd.y) <= step) gd.mode = 'patrol'; // the patrol code below handles the arrival
+    else moveGuard(gd, stepToward(gd.x, gd.y, tg.x, tg.y), step);
+  }
+  if (gd.mode === 'patrol') {
+    if (gd.pause > 0) {
+      // on alert the guard barely stops and scans faster
+      const k = alert ? 4 : 1;
+      gd.pause -= dt * k; gd.scanT += dt * k;
+      if (gd.pause < 0) gd.pause = 0;
     } else {
-      gd.x += ddx / d * step; gd.y += ddy / d * step;
-      gd.base = Math.atan2(ddy, ddx);
+      const tg = R.route[gd.next];
+      const ddx = tg.x - gd.x, ddy = tg.y - gd.y;
+      const d = Math.hypot(ddx, ddy);
+      const step = R.guard.speed * (alert ? R.alertSpeed : 1) * dt;
+      if (d <= step) {
+        gd.x = tg.x; gd.y = tg.y; gd.pause = tg.pause; gd.scanT = 0;
+        if (!R.routeLoop && (gd.next + gd.dir < 0 || gd.next + gd.dir >= R.route.length)) gd.dir = -gd.dir; // turn around
+        gd.next = (gd.next + gd.dir + R.route.length) % R.route.length;
+        const nt = R.route[gd.next];
+        gd.base = Math.atan2(nt.y - gd.y, nt.x - gd.x);
+      } else {
+        gd.x += ddx / d * step; gd.y += ddy / d * step;
+        gd.base = Math.atan2(ddy, ddx);
+      }
     }
   }
-  gd.ang = gd.base + (gd.pause > 0 ? Math.sin(gd.scanT * 2.2) * 0.7 : 0);
+  gd.ang = gd.base + (gd.mode === 'patrol' && gd.pause > 0 ? Math.sin(gd.scanT * 2.2) * 0.7 : 0);
 
-  // vision: every runner who is still in the room can be seen
+  // vision: every runner who is still in the room can be spotted. Being seen costs nothing yet:
+  // after the "?" moment the cat starts chasing, and only a touch raises the alarm.
   let seenCount = 0;
   const range = R.guard.range + (alert ? R.alertRangeBonus : 0);
+  const looking = gd.mode === 'patrol' || gd.mode === 'return';
+  let watched = false;
   for (const rn of g.runners) {
-    rn.seen = false;
-    if (rn.out) { rn.hid = false; continue; }
+    if (rn.out) { rn.hid = false; rn.watch = 0; continue; }
     rn.hid = R.boxes.some(b => inRect(rn.x, rn.y, b));
     const d = Math.hypot(rn.x - gd.x, rn.y - gd.y);
-    if (!DEBUG && !rn.hid && d <= range) {
-      const inCone = d < 0.9 || Math.abs(angDiff(Math.atan2(rn.y - gd.y, rn.x - gd.x), gd.ang)) <= R.guard.half;
-      if (inCone && losClear(gd.x, gd.y, rn.x, rn.y)) rn.seen = true;
+    let inView = false;
+    if (CAT_SEES && looking && !gd.calm && !rn.hid && d <= range) {
+      const inCone = d < R.closeSense || Math.abs(angDiff(Math.atan2(rn.y - gd.y, rn.x - gd.x), gd.ang)) <= R.guard.half;
+      inView = inCone && losClear(gd.x, gd.y, rn.x, rn.y);
     }
-    if (rn.seen) seenCount++;
+    // "Huh?": the cat needs a moment before it is sure, so a Runner can still duck away
+    rn.watch = inView ? rn.watch + dt : Math.max(0, rn.watch - 2 * dt);
+    if (inView && rn.watch >= R.spotDelay && gd.mode !== 'chase') {
+      gd.mode = 'chase'; gd.target = rn; gd.tx = rn.x; gd.ty = rn.y; gd.lost = 0; gd.chaseT = 0; gd.pause = 0;
+      toast(`🙀 The cat spotted ${runnerName(rn)} and is chasing! Run, or hide in a 📦 box!`);
+    } else if (rn.watch > 0) watched = true;
   }
-  if (seenCount) g.alarm += (R.seenRate + R.extraSeenRate * (seenCount - 1)) * dt;
-  else g.alarm = Math.max(0, g.alarm - 2 * dt);
+  for (const rn of g.runners) {
+    rn.seen = gd.mode === 'chase' && gd.target === rn;
+    if (rn.seen) { seenCount++; rn.watch = 0; }
+  }
+  if (gd.mode === 'chase') watched = false;
+  // a touch: only a chasing cat can catch someone (sneaking right behind a patrolling cat is fine)
+  if (gd.mode === 'chase') {
+    const caught = g.runners.find(rn => !rn.out && !rn.hid && Math.hypot(rn.x - gd.x, rn.y - gd.y) <= R.touchRange);
+    if (caught) {
+      g.alarm = Math.min(100, g.alarm + R.touchPenalty);
+      gd.mode = 'sit'; gd.sit = R.sitTime; gd.target = null; caught.seen = false; seenCount = 0;
+      toast(`🐾 The cat caught ${runnerName(caught)}! +${R.touchPenalty} alarm. It sits down to wash its paws: get away!`);
+    }
+  }
   g.timeLeft -= dt;
   g.doorCool = Math.max(0, g.doorCool - dt);
   g.keyCool = Math.max(0, g.keyCool - dt);
@@ -384,7 +479,7 @@ function update(dt) {
     g.ping.y = Math.max(1, Math.min(R.H - 1, gd.y + (Math.random() * 2 - 1) * j));
   }
 
-  // exit: needs the door code AND the croissant. The round is won when every runner is out.
+  // exit: needs the door code AND the croissant. The round is won when the croissant carrier is out.
   for (const rn of g.runners) {
     if (rn.out || !inRect(rn.x, rn.y, R.exit)) continue;
     if (!g.unlocked) {
@@ -393,20 +488,20 @@ function update(dt) {
       if (g.doorCool === 0) { g.doorCool = 3; toast('🔓 The door is unlocked, but you still need the golden croissant first!'); }
     } else {
       rn.out = true; rn.input = { dx: 0, dy: 0 };
-      const left = g.runners.filter(r => !r.out).length;
-      if (left) toast(`🚪 ${runnerName(rn)} made it out! ${left} runner${left > 1 ? 's' : ''} still inside.`);
+      if (g.runners[g.carrier] !== rn) toast(`🚪 ${runnerName(rn)} made it out! Now get the croissant out too.`);
     }
   }
-  if (g.runners.every(r => r.out)) return endGame('win');
+  const carrier = g.runners[g.carrier];
+  if (carrier && carrier.out) return endGame('win', runnerName(carrier));
   if (g.alarm >= 100) { g.alarm = 100; return endGame('alarm'); }
   if (g.timeLeft <= 0) { g.timeLeft = 0; return endGame('time'); }
 
   sendAll({
     t: 's',
-    rs: g.runners.map(rn => ({ x: r2(rn.x), y: r2(rn.y), h: rn.hid ? 1 : 0, s: rn.seen ? 1 : 0, o: rn.out ? 1 : 0 })),
-    gx: r2(gd.x), gy: r2(gd.y),
+    rs: g.runners.map(rn => ({ x: r2(rn.x), y: r2(rn.y), h: rn.hid ? 1 : 0, s: rn.seen ? 1 : 0, w: !rn.seen && rn.watch > 0 ? 1 : 0, o: rn.out ? 1 : 0 })),
+    gx: r2(gd.x), gy: r2(gd.y), gw: watched && !seenCount ? 1 : 0,
     pn: g.ping.n, px: r2(g.ping.x), py: r2(g.ping.y),
-    al: r2(g.alarm), tl: r2(g.timeLeft), seen: seenCount ? 1 : 0,
+    al: r2(g.alarm), tl: r2(g.timeLeft), seen: seenCount ? 1 : 0, gs: gd.mode === 'sit' ? 1 : 0,
     cro: g.cro ? 1 : 0, car: g.carrier, ag: alert ? 1 : 0, op: g.op,
     nt: g.notes, ul: g.unlocked ? 1 : 0
   });
@@ -422,7 +517,13 @@ setInterval(() => {
       const rp = players.get(rn.id);
       if (!rn.out && rp && !rp.connected) {
         if (!rn.lostAt) rn.lostAt = now;
-        if (now - rn.lostAt > 15000) { endGame('left', runnerName(rn)); break; }
+        if (now - rn.lostAt > 15000) {
+          const others = game.runners.filter(r => r !== rn && !r.out);
+          if (game.runners[game.carrier] === rn || !others.length) { endGame('left', runnerName(rn)); break; }
+          // someone else can still finish the heist: the lost Runner just slips out of the room
+          rn.out = true; rn.input = { dx: 0, dy: 0 };
+          toast(`🔌 ${runnerName(rn)} lost their connection and slipped out. Keep going!`);
+        }
       } else rn.lostAt = 0;
     }
     if (phase === 'playing') update(dt);

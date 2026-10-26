@@ -236,12 +236,16 @@
     }
   }
 
-  function drawGuard(ctx, gx, gy, seen) {
+  // seen: the cat is chasing someone. unsure: it is staring at someone but not sure yet.
+  // sitting: it just caught someone and washes its paws for a moment
+  function drawGuard(ctx, gx, gy, seen, unsure, sitting) {
     const px = gx * T, py = gy * T;
     ctx.fillStyle = 'rgba(60,40,30,0.25)';
     ctx.beginPath(); ctx.ellipse(px, py + 12, 12, 5, 0, 0, Math.PI * 2); ctx.fill();
-    emoji(ctx, seen ? '😾' : '🐱', px, py, 31);
-    if (seen) emoji(ctx, '❗', px, py - 25, 18);
+    emoji(ctx, sitting ? '😼' : seen ? '😾' : '🐱', px, py, 31);
+    if (sitting) emoji(ctx, '🫧', px + 16, py - 18, 14);
+    else if (seen) emoji(ctx, '❗', px, py - 25, 18);
+    else if (unsure) emoji(ctx, '❓', px, py - 25, 18);
   }
 
   // The runners in a view: V.rs = [{x, y, avatar, name, idx, out}] (smoothed positions)
@@ -317,7 +321,7 @@
       const only = lights.filter(r => opts.light.indexOf(r.idx) >= 0);
       if (only.length) lights = only;
     }
-    if (V && lights.some(l => Math.hypot(V.gx - l.x, V.gy - l.y) < R.light + 0.4)) drawGuard(ctx, V.gx, V.gy, S && (S.seen || S.ag));
+    if (V && lights.some(l => Math.hypot(V.gx - l.x, V.gy - l.y) < R.light + 0.4)) drawGuard(ctx, V.gx, V.gy, S && (S.seen || S.ag), S && S.gw, S && S.gs);
     drawDarkness(ctx, lights);
   }
 
@@ -353,20 +357,28 @@
     R.solids.forEach(s => drawSolid(ctx, s, { gray: true }));
     if (data && data.showRoute && data.route) {
       const rt = data.route;
+      const loop = R.routeLoop !== false; // otherwise the cat walks back and forth
       ctx.setLineDash([8, 6]); ctx.lineWidth = 3.5; ctx.strokeStyle = '#ff6f91';
       ctx.beginPath();
       rt.forEach((p, i) => { i ? ctx.lineTo(p.x * T, p.y * T) : ctx.moveTo(p.x * T, p.y * T); });
-      ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
-      // direction arrows
-      rt.forEach((p, i) => {
-        const q = rt[(i + 1) % rt.length];
-        const mx = (p.x + q.x) / 2 * T, my = (p.y + q.y) / 2 * T;
-        const a = Math.atan2(q.y - p.y, q.x - p.x);
+      if (loop) ctx.closePath();
+      ctx.stroke(); ctx.setLineDash([]);
+      // direction arrows (both ways when it walks back and forth)
+      const arrow = (mx, my, a) => {
         ctx.save(); ctx.translate(mx, my); ctx.rotate(a);
         ctx.fillStyle = '#ff6f91'; ctx.strokeStyle = INK; ctx.lineWidth = 1.5;
         ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-6, -7); ctx.lineTo(-6, 7); ctx.closePath();
         ctx.fill(); ctx.stroke(); ctx.restore();
+      };
+      rt.forEach((p, i) => {
+        if (!loop && i === rt.length - 1) return;
+        const q = rt[(i + 1) % rt.length];
+        const a = Math.atan2(q.y - p.y, q.x - p.x);
+        if (loop) { arrow((p.x + q.x) / 2 * T, (p.y + q.y) / 2 * T, a); return; }
+        arrow((p.x * 0.6 + q.x * 0.4) * T, (p.y * 0.6 + q.y * 0.4) * T, a + Math.PI);
+        arrow((p.x * 0.4 + q.x * 0.6) * T, (p.y * 0.4 + q.y * 0.6) * T, a);
       });
+      if (!loop) label(ctx, '↔ the cat walks back and forth', 3.2 * T, 0.55 * T, 12, '#c2410c'); // left of the ALERT! label
       rt.forEach((p, i) => {
         ctx.fillStyle = '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
         ctx.beginPath(); ctx.arc(p.x * T, p.y * T, 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -403,7 +415,8 @@
         }
       }
       label(ctx, '📡 radar ping every ' + R.radar.every + 's', W / 2, (R.H - 0.5) * T, 11, '#3d7a5a');
-      if (S && S.ag) label(ctx, 'ALERT!', W / 2, 0.55 * T, 14, '#c2410c');
+      if (S && S.seen) label(ctx, '🙀 CHASING!', W / 2, 0.55 * T, 14, '#c2410c');
+      else if (S && S.ag) label(ctx, 'ALERT!', W / 2, 0.55 * T, 14, '#c2410c');
     }
   }
 

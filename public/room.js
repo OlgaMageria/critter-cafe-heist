@@ -24,6 +24,7 @@
     keypad: { x: 1.5, y: 5 },
     notes: [],
     route: [],
+    routeLoop: true, // false: the cat walks its route back and forth instead of in a loop
     neighbors: {},
     walls: {},
 
@@ -39,15 +40,34 @@
     timeLimit: 300,
     // every extra runner means more ground to cover, so the team gets a bit more time
     extraRunnerTime: 40,
-    // alarm gain per second while seen: 30 for the first seen runner, +15 for each extra one
-    seenRate: 30,
-    extraSeenRate: 15,
+    // the cat senses a Runner all around only when this close (so you can sneak behind it)
+    closeSense: 0.4,
+    // the cat has to watch a Runner this long ("?" over its head) before it starts chasing
+    spotDelay: 0.5,
+    // the chase: slower than a Runner (3.8), so you can always get away. Being chased costs
+    // nothing; only a touch raises the alarm. The alarm never cools down.
+    chaseSpeed: 3.0,
+    touchRange: 0.55,
+    chaseLose: 1.5, // seconds out of sight (or hidden in a box) before the cat gives up
+    chaseMax: 8,    // the cat gives up after this long anyway
+    sitTime: 3,     // after a touch the cat sits down to wash its paws
+    calmTime: 2,    // after a chase the cat ignores everyone for a moment
+    // the more Runners, the gentler the cat: [1 Runner, 2, 3, 4+]. zone = walks only part
+    // of its route, back and forth, so the rest of the room is calm
+    crowd: [
+      { range: 4.2, half: 0.66, touchPenalty: 34, zone: false },
+      { range: 3.6, half: 0.58, touchPenalty: 30, zone: true },
+      { range: 3.2, half: 0.52, touchPenalty: 25, zone: true },
+      { range: 3.0, half: 0.5, touchPenalty: 25, zone: true }
+    ],
+    touchPenalty: 34,
+    zoneLength: 3,
     // Lookout "radar": the cat only shows up as a fuzzy blip that refreshes every few seconds
     radar: { every: 4, jitter: 0.8, fade: 3.6 },
     // Opening a wrong container: alarm penalty, and the guard goes on alert for a while
     wrongPenalty: 25,
     alertSeconds: 8,
-    alertSpeed: 1.6,
+    alertSpeed: 1.25,
     alertRangeBonus: 0.8
   };
 });
