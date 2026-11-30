@@ -29,7 +29,13 @@
     walls: {},
 
     // ----- rules that are the same everywhere -----
-    guard: { speed: 2.2, range: 4.2, half: 0.66 },
+    // the cat patrols its route; when it hears a noise it goes to look, searches a moment
+    // and walks back to its route (the chase settings are below)
+    guard: {
+      speed: 2.2, range: 4.2, half: 0.66,
+      investigateSpeed: 2.9,
+      searchTime: 3          // seconds it looks around where it heard the noise
+    },
     runner: { speed: 3.8, half: 0.28 },
     light: 2.8,
     interactRange: 1.35,
@@ -45,7 +51,7 @@
     // the cat has to watch a Runner this long ("?" over its head) before it starts chasing
     spotDelay: 0.5,
     // the chase: slower than a Runner (3.8), so you can always get away. Being chased costs
-    // nothing; only a touch raises the alarm. The alarm never cools down.
+    // nothing; only a touch raises the alarm.
     chaseSpeed: 3.0,
     touchRange: 0.55,
     chaseLose: 1.5, // seconds out of sight (or hidden in a box) before the cat gives up
@@ -68,6 +74,15 @@
     wrongPenalty: 25,
     alertSeconds: 8,
     alertSpeed: 1.25,
-    alertRangeBonus: 0.8
+    alertRangeBonus: 0.8,
+    // the alarm cools down this much per second while the cat is calm (not chasing, not washing its paws)
+    alarmCool: 2,
+    // a Clue Keeper who loses their connection: after this many seconds their clues go to someone else
+    clueHandover: 5,
+    // a Runner who loses their connection: the host can hand the critter to someone else;
+    // if nobody takes over within this many seconds, the round is called off (or, if they don't
+    // carry the croissant and another Runner is still inside, they just slip out)
+    dropSeconds: 60,
+    maxPlayers: 15
   };
 });

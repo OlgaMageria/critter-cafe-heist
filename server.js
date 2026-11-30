@@ -9,8 +9,10 @@ let R = require('./public/room.js'); // the room of the current round (replaced 
 const Rooms = require('./rooms/index.js');
 const { makeClues } = require('./clues.js');
 const { makeDoor } = require('./door.js');
+const RULES = require('./public/rules.js');
+const Score = require('./scoring.js');
 const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + code peek allowed
-const CAT_SEES = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode
+let catSees = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode (tests can switch it with {t:'see'})
 
 const PORT = process.env.PORT || 3000;
 const PUB = path.join(__dirname, 'public');
@@ -43,6 +45,10 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 // ---------- helpers ----------
 const AVATARS = ['🐭', '🐹', '🐰', '🦊', '🐼', '🐨', '🐸', '🐵', '🐧', '🦝', '🐻', '🐯'];
 const TYPES = ['clue', 'map', 'lookout'];
+const REACTS = ['👏', '😱', '😂', '🙀', '❤️', '🔥'];
+// guard modes, as sent to the browsers
+const GM = { patrol: 0, chase: 1, investigate: 2, search: 3, return: 4, sit: 5 };
+const FRAME_EVERY = 0.25; // replay: seconds between recorded frames
 let cupboards = [];
 let lastRoom = null; // {key, index} of the previous round, so the same layout never comes twice in a row
 const pick = a => a[Math.floor(Math.random() * a.length)];
@@ -64,6 +70,7 @@ let game = null;
 let lastEnd = null;
 let roundNo = 0;
 let rotation = Math.floor(Math.random() * 100);
+let board = Score.makeBoard(); // team scoreboard, carried over between rounds
 
 const send = (p, m) => { if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(m)); };
 const sendAll = m => {
@@ -71,11 +78,17 @@ const sendAll = m => {
   for (const p of players.values()) if (p.ws && p.ws.readyState === 1) p.ws.send(s);
 };
 const hostId = () => { for (const p of players.values()) if (p.connected) return p.id; return null; };
+const inRound = id => !!(game && game.team.some(t => t.id === id));
+// players who hold a seat: connected, or part of the round that is running (they may come back)
+const seatCount = () => [...players.values()].filter(p => p.connected || (phase === 'playing' && inRound(p.id))).length;
 
 function broadcastLobby() {
-  const list = [...players.values()].map(p => ({ id: p.id, name: p.name, avatar: p.avatar, connected: p.connected }));
+  const list = [...players.values()].map(p => ({
+    id: p.id, name: p.name, avatar: p.avatar, connected: p.connected,
+    waiting: phase !== 'lobby' && !!game && !inRound(p.id) // joined during a round: plays from the next one
+  }));
   const h = hostId();
-  for (const p of players.values()) send(p, { t: 'lobby', phase, players: list, hostId: h, you: p.id, round: roundNo });
+  for (const p of players.values()) send(p, { t: 'lobby', phase, players: list, hostId: h, you: p.id, round: roundNo, max: R.maxPlayers, board });
 }
 
 // ---------- roles & clues ----------
@@ -163,10 +176,12 @@ function blocked(x, y, h) {
 function losClear(x0, y0, x1, y1) {
   const d = Math.hypot(x1 - x0, y1 - y0);
   const steps = Math.max(1, Math.ceil(d / 0.15));
+  // the cat can stand on furniture after a chase: it looks over the piece it stands on
+  const solids = R.solids.filter(s => !inRect(x0, y0, s));
   for (let i = 1; i < steps; i++) {
     const x = x0 + (x1 - x0) * i / steps;
     const y = y0 + (y1 - y0) * i / steps;
-    for (const s of R.solids) if (inRect(x, y, s)) return false;
+    for (const s of solids) if (inRect(x, y, s)) return false;
   }
   return true;
 }
@@ -252,6 +267,10 @@ function startGame() {
     }),
     guard: { x: gx, y: gy, next, dir, pause: 1.5, scanT: 0, base, ang: base, alert: 0, mode: 'patrol', calm: 0 },
     alarm: 0,
+    stats: { wrong: 0, badCodes: 0, maxAlarm: 0 },
+    clues,
+    frames: [], events: [], recT: 0, // for the end-of-round replay
+    handed: new Set(),         // ids of Clue Keepers who left and whose clues went to someone else
     timeLimit: R.timeLimit + R.extraRunnerTime * (runnerIds.length - 1),
     op: {}, cro: false,
     doorCool: 0,
@@ -264,15 +283,17 @@ function startGame() {
   for (const p of players.values()) if (p.connected) sendStart(p);
 }
 
+const runnersInfo = () => game.runnerIds.map(id => {
+  const rp = players.get(id);
+  return { id, name: rp ? rp.name : '?', avatar: rp ? rp.avatar : '🐭' };
+});
+
 function sendStart(p) {
   if (!game) return;
-  const role = game.roles.get(p.id) || { spectator: true, isRunner: false, advisors: [] };
+  const role = game.roles.get(p.id) || { spectator: true, isRunner: false, runnerIndex: -1, advisors: [] };
   const msg = {
     t: 'start', round: roundNo, title: R.title, room: R, timeLimit: game.timeLimit,
-    runners: game.runnerIds.map(id => {
-      const rp = players.get(id);
-      return { id, name: rp ? rp.name : '?', avatar: rp ? rp.avatar : '🐭' };
-    }),
+    runners: runnersInfo(),
     role, team: game.team
   };
   if (DEBUG) msg.debug = { code: game.code, truth: game.truth, decoder: game.door.decoder, noteSyms: game.door.noteSyms };
@@ -281,18 +302,48 @@ function sendStart(p) {
 
 function toast(text) { sendAll({ t: 'toast', text }); }
 
+// a game event: every browser plays a sound / little animation for it, and the replay remembers it
+function ev(k, x, y, extra) {
+  const e = Object.assign({ k, x: r2(x), y: r2(y), at: r2(game.timeLimit - game.timeLeft) }, extra || {});
+  game.events.push(e);
+  sendAll(Object.assign({ t: 'ev' }, e));
+}
+
+function recordFrame() {
+  const g = game, gd = g.guard;
+  g.frames.push({
+    t: r2(g.timeLimit - g.timeLeft),
+    g: [r2(gd.x), r2(gd.y), GM[gd.mode]],
+    r: g.runners.map(rn => [r2(rn.x), r2(rn.y), (rn.hid ? 1 : 0) | (rn.seen ? 2 : 0) | (rn.out ? 4 : 0)])
+  });
+}
+
 const runnerName = rn => { const p = players.get(rn.id); return p ? p.name : 'A Runner'; };
 const runnerOf = id => game && game.runners.find(r => r.id === id);
 
 function endGame(reason, who) {
   if (phase !== 'playing') return;
   phase = 'ended';
-  const names = game.runners.map(runnerName);
+  const g = game;
+  recordFrame();
+  const names = g.runners.map(runnerName);
+  const win = reason === 'win';
+  const score = Score.scoreRound({
+    win, notes: g.notes.filter(Boolean).length, unlocked: g.unlocked, cro: g.cro,
+    wrong: g.stats.wrong, badCodes: g.stats.badCodes, timeLeft: g.timeLeft, maxAlarm: g.stats.maxAlarm
+  });
+  const time = Math.round(g.timeLimit - g.timeLeft);
+  Score.addRound(board, { round: roundNo, room: R.title, layout: R.layoutName, win, reason, time, pts: score.pts, stars: score.stars });
+  const truth = cupboards.find(c => c.id === g.truth);
   lastEnd = {
-    t: 'end', reason, win: reason === 'win',
-    tl: Math.max(0, Math.round(game.timeLeft)), alarm: Math.round(game.alarm),
+    t: 'end', reason, win,
+    tl: Math.max(0, Math.round(g.timeLeft)), alarm: Math.round(g.alarm),
     runnerName: who || (names.length > 1 ? names.slice(0, -1).join(', ') + ' & ' + names[names.length - 1] : names[0]),
-    runnerCount: names.length
+    runnerCount: names.length,
+    score, board,
+    // everything that was secret, so the team can see what really happened
+    reveal: { truth: g.truth, truthName: truth ? truth.name : '', noun: R.noun, code: g.code, noteSyms: g.door.noteSyms, decoder: g.door.decoder, clues: g.clues },
+    replay: { every: FRAME_EVERY, duration: time, frames: g.frames, events: g.events, runners: runnersInfo(), route: R.route }
   };
   sendAll(lastEnd);
   broadcastLobby();
@@ -305,22 +356,14 @@ function doInteract(rn, ridx) {
   const many = game.runners.length > 1;
   const who = many ? runnerName(rn) + ': ' : '';
   // everything within reach: sticky notes, the door keypad, containers. The closest one wins.
-  const cands = [];
-  R.notes.forEach((n, i) => { const d = dist(rn.x, rn.y, n); if (d <= R.noteRange) cands.push({ k: 'note', i, d }); });
-  const kd = dist(rn.x, rn.y, R.keypad);
-  if (kd <= R.keypadRange) cands.push({ k: 'pad', d: kd });
-  for (const s of cupboards) {
-    const d = Math.hypot(rn.x - (s.x + s.w / 2), rn.y - (s.y + s.h / 2));
-    if (d <= R.interactRange) cands.push({ k: 'cup', s, d });
-  }
-  if (!cands.length) return;
-  cands.sort((a, b) => a.d - b.d);
-  const t = cands[0];
+  const t = RULES.interactTarget(R, rn.x, rn.y);
+  if (!t) return;
 
   if (t.k === 'note') {
     const i = t.i;
     if (game.notes[i]) { toast(`📝 Note ${i + 1} is already read: ${game.notes[i]}`); return; }
     game.notes[i] = game.door.noteSyms[i];
+    ev('note', R.notes[i].x, R.notes[i].y, { i: ridx, n: i });
     toast(`📝 ${who}Note ${i + 1} says ${game.notes[i]}. What does it mean? Ask the Clue Keeper!`);
     return;
   }
@@ -338,11 +381,15 @@ function doInteract(rn, ridx) {
     game.op[best.id] = 'croissant';
     game.cro = true;
     game.carrier = ridx;
+    ev('found', best.x + 0.5, best.y + 0.5, { i: ridx, id: best.id });
     toast(`🥐 ${who}Got the golden croissant! Sneak to the EXIT door!`);
   } else {
     game.op[best.id] = 'empty';
     game.alarm = Math.min(100, game.alarm + R.wrongPenalty);
     game.guard.alert = R.alertSeconds;
+    game.stats.wrong++;
+    ev('wrong', best.x + 0.5, best.y + 0.5, { i: ridx, id: best.id });
+    noise(rn.x, rn.y);
     toast(`😿 ${who}The ${best.name.toLowerCase()} ${R.noun} is empty! Noise: +${R.wrongPenalty} alarm and the guard is on ALERT!`);
   }
 }
@@ -356,15 +403,30 @@ function tryCode(rn, raw) {
   if (code.length < 3) return;
   if (code === game.code) {
     game.unlocked = true;
+    ev('unlock', R.keypad.x, R.keypad.y, { i: game.runners.indexOf(rn) });
     toast('🔓 Click! The door lock opens.' + (game.cro ? ' Now get out!' : ' Now find the golden croissant!'));
     if (p) send(p, { t: 'keypad', result: 'ok' });
   } else {
     game.keyCool = R.keypadCooldown;
     game.alarm = Math.min(100, game.alarm + R.badCodePenalty);
     game.guard.alert = Math.max(game.guard.alert, R.alertSeconds / 2);
+    game.stats.badCodes++;
+    ev('badcode', R.keypad.x, R.keypad.y, { i: game.runners.indexOf(rn) });
+    noise(rn.x, rn.y);
     toast(`🔢 Wrong code! The keypad buzzes loudly: +${R.badCodePenalty} alarm.`);
     if (p) send(p, { t: 'keypad', result: 'bad' });
   }
+}
+
+// ---------- the guard cat ----------
+// patrol: walks its route. chase: saw a Runner and runs after them. sit: washes its paws after a touch.
+// investigate: heard a noise and goes to look. search: looks around where the noise was.
+// return: walks back to the nearest stop of its route.
+// something made a sound at (x, y): the cat goes to look (unless it is busy chasing someone or sitting)
+function noise(x, y) {
+  const gd = game.guard;
+  if (gd.mode === 'chase' || gd.mode === 'sit') return;
+  gd.mode = 'investigate'; gd.tx = x; gd.ty = y; gd.pause = 0;
 }
 
 function update(dt) {
@@ -394,11 +456,19 @@ function update(dt) {
     const track = !tr.out && !tr.hid && Math.hypot(tr.x - gd.x, tr.y - gd.y) <= R.guard.range + 1 && losClear(gd.x, gd.y, tr.x, tr.y);
     if (track) { gd.tx = tr.x; gd.ty = tr.y; gd.lost = 0; } else gd.lost += dt;
     gd.chaseT += dt;
-    if (gd.lost > R.chaseLose || gd.chaseT > R.chaseMax || tr.out) stopChase(gd);
+    if (gd.lost > R.chaseLose || gd.chaseT > R.chaseMax || tr.out) { ev('lost', gd.x, gd.y); stopChase(gd); }
     else moveGuard(gd, stepToward(gd.x, gd.y, gd.tx, gd.ty), R.chaseSpeed * (alert ? 1.1 : 1) * dt);
   } else if (gd.mode === 'sit') {
     gd.sit -= dt;
     if (gd.sit <= 0) stopChase(gd);
+  } else if (gd.mode === 'investigate') {
+    // heard a noise: walk over there (around the furniture), then look around
+    const step = R.guard.investigateSpeed * dt;
+    if (Math.hypot(gd.tx - gd.x, gd.ty - gd.y) <= step) { gd.mode = 'search'; gd.modeT = R.guard.searchTime; gd.scanT = 0; }
+    else moveGuard(gd, stepToward(gd.x, gd.y, gd.tx, gd.ty), step);
+  } else if (gd.mode === 'search') {
+    gd.modeT -= dt; gd.scanT += dt;
+    if (gd.modeT <= 0) { stopChase(gd); gd.calm = 0; } // back to its route, eyes open
   } else if (gd.mode === 'return') {
     const tg = R.route[gd.next];
     const step = R.guard.speed * dt;
@@ -428,20 +498,22 @@ function update(dt) {
       }
     }
   }
-  gd.ang = gd.base + (gd.mode === 'patrol' && gd.pause > 0 ? Math.sin(gd.scanT * 2.2) * 0.7 : 0);
+  gd.ang = gd.base + (gd.mode === 'search' ? Math.sin(gd.scanT * 2.6) * 1.5 // a wide look left and right
+    : gd.mode === 'patrol' && gd.pause > 0 ? Math.sin(gd.scanT * 2.2) * 0.7 : 0);
 
   // vision: every runner who is still in the room can be spotted. Being seen costs nothing yet:
   // after the "?" moment the cat starts chasing, and only a touch raises the alarm.
   let seenCount = 0;
   const range = R.guard.range + (alert ? R.alertRangeBonus : 0);
-  const looking = gd.mode === 'patrol' || gd.mode === 'return';
+  const looking = gd.mode !== 'chase' && gd.mode !== 'sit';
   let watched = false;
   for (const rn of g.runners) {
     if (rn.out) { rn.hid = false; rn.watch = 0; continue; }
     rn.hid = R.boxes.some(b => inRect(rn.x, rn.y, b));
+    const p = players.get(rn.id);
     const d = Math.hypot(rn.x - gd.x, rn.y - gd.y);
     let inView = false;
-    if (CAT_SEES && looking && !gd.calm && !rn.hid && d <= range) {
+    if (catSees && looking && !gd.calm && p && p.connected && !rn.hid && d <= range) { // a frozen (disconnected) Runner is left alone
       const inCone = d < R.closeSense || Math.abs(angDiff(Math.atan2(rn.y - gd.y, rn.x - gd.x), gd.ang)) <= R.guard.half;
       inView = inCone && losClear(gd.x, gd.y, rn.x, rn.y);
     }
@@ -449,6 +521,7 @@ function update(dt) {
     rn.watch = inView ? rn.watch + dt : Math.max(0, rn.watch - 2 * dt);
     if (inView && rn.watch >= R.spotDelay && gd.mode !== 'chase') {
       gd.mode = 'chase'; gd.target = rn; gd.tx = rn.x; gd.ty = rn.y; gd.lost = 0; gd.chaseT = 0; gd.pause = 0;
+      ev('spotted', gd.x, gd.y, { i: g.runners.indexOf(rn) });
       toast(`🙀 The cat spotted ${runnerName(rn)} and is chasing! Run, or hide in a 📦 box!`);
     } else if (rn.watch > 0) watched = true;
   }
@@ -459,10 +532,12 @@ function update(dt) {
   if (gd.mode === 'chase') watched = false;
   // a touch: only a chasing cat can catch someone (sneaking right behind a patrolling cat is fine)
   if (gd.mode === 'chase') {
-    const caught = g.runners.find(rn => !rn.out && !rn.hid && Math.hypot(rn.x - gd.x, rn.y - gd.y) <= R.touchRange);
-    if (caught) {
+    const caught = g.runners.find(rn => !rn.out && !rn.hid && Math.hypot(rn.x - gd.x, rn.y - gd.y) <= R.touchRange &&
+      players.get(rn.id) && players.get(rn.id).connected);
+    if (caught && catSees) {
       g.alarm = Math.min(100, g.alarm + R.touchPenalty);
       gd.mode = 'sit'; gd.sit = R.sitTime; gd.target = null; caught.seen = false; seenCount = 0;
+      ev('pounce', caught.x, caught.y, { i: g.runners.indexOf(caught) });
       toast(`🐾 The cat caught ${runnerName(caught)}! +${R.touchPenalty} alarm. It sits down to wash its paws: get away!`);
     }
   }
@@ -488,23 +563,90 @@ function update(dt) {
       if (g.doorCool === 0) { g.doorCool = 3; toast('🔓 The door is unlocked, but you still need the golden croissant first!'); }
     } else {
       rn.out = true; rn.input = { dx: 0, dy: 0 };
+      ev('out', rn.x, rn.y, { i: g.runners.indexOf(rn) });
       if (g.runners[g.carrier] !== rn) toast(`🚪 ${runnerName(rn)} made it out! Now get the croissant out too.`);
     }
   }
+  g.stats.maxAlarm = Math.max(g.stats.maxAlarm, Math.min(100, g.alarm));
+  g.recT += dt;
+  if (g.recT >= FRAME_EVERY) { g.recT -= FRAME_EVERY; recordFrame(); }
   const carrier = g.runners[g.carrier];
   if (carrier && carrier.out) return endGame('win', runnerName(carrier));
   if (g.alarm >= 100) { g.alarm = 100; return endGame('alarm'); }
+  // cooling comes after the check, so a penalty that fills the alarm always ends the round
+  if (gd.mode !== 'chase' && gd.mode !== 'sit') g.alarm = Math.max(0, g.alarm - R.alarmCool * dt);
   if (g.timeLeft <= 0) { g.timeLeft = 0; return endGame('time'); }
 
+  // seconds until the round is called off because a Runner lost their connection
+  const now = Date.now();
+  const drops = g.runners.filter(rn => !rn.out && rn.lostAt).map(rn => R.dropSeconds - (now - rn.lostAt) / 1000);
   sendAll({
     t: 's',
-    rs: g.runners.map(rn => ({ x: r2(rn.x), y: r2(rn.y), h: rn.hid ? 1 : 0, s: rn.seen ? 1 : 0, w: !rn.seen && rn.watch > 0 ? 1 : 0, o: rn.out ? 1 : 0 })),
-    gx: r2(gd.x), gy: r2(gd.y), gw: watched && !seenCount ? 1 : 0,
+    rs: g.runners.map(rn => {
+      const p = players.get(rn.id);
+      return { x: r2(rn.x), y: r2(rn.y), h: rn.hid ? 1 : 0, s: rn.seen ? 1 : 0, w: !rn.seen && rn.watch > 0 ? 1 : 0, o: rn.out ? 1 : 0, c: p && p.connected ? 1 : 0 };
+    }),
+    gx: r2(gd.x), gy: r2(gd.y), gm: GM[gd.mode], gw: watched && !seenCount ? 1 : 0,
     pn: g.ping.n, px: r2(g.ping.x), py: r2(g.ping.y),
     al: r2(g.alarm), tl: r2(g.timeLeft), seen: seenCount ? 1 : 0, gs: gd.mode === 'sit' ? 1 : 0,
     cro: g.cro ? 1 : 0, car: g.carrier, ag: alert ? 1 : 0, op: g.op,
-    nt: g.notes, ul: g.unlocked ? 1 : 0
+    nt: g.notes, ul: g.unlocked ? 1 : 0,
+    dl: drops.length ? Math.max(0, Math.ceil(Math.min(...drops))) : null
   });
+}
+
+// The host hands a disconnected Runner's critter to another player. They swap roles:
+// the new player becomes that Runner (same spot, same croissant), the missing player gets the new player's old job.
+function swapRunner(idx, toId) {
+  const rn = game.runners[idx];
+  if (!rn || rn.out) return false;
+  const oldP = players.get(rn.id);
+  if (oldP && oldP.connected) return false; // only for Runners who lost their connection
+  const np = players.get(toId);
+  if (!np || !np.connected || game.runnerIds.includes(toId)) return false;
+  const oldId = rn.id;
+  const runnerRole = game.roles.get(oldId);
+  const newRole = game.roles.get(toId) || { spectator: true, isRunner: false, runnerIndex: -1, advisors: [] };
+  game.roles.set(toId, runnerRole);
+  game.roles.set(oldId, newRole);
+  rn.id = toId; rn.input = { dx: 0, dy: 0 }; rn.lostAt = 0;
+  game.runnerIds[idx] = toId;
+  const typesOf = r => (r.advisors || []).map(a => a.type);
+  const oldT = game.team.find(t => t.id === oldId);
+  let newT = game.team.find(t => t.id === toId);
+  if (!newT) { newT = { id: toId, name: np.name, avatar: np.avatar }; game.team.push(newT); }
+  const holdsOf = r => (r.advisors || []).map(holding);
+  newT.isRunner = true; newT.runnerIndex = idx; newT.types = typesOf(runnerRole); newT.holds = holdsOf(runnerRole);
+  if (oldT) { oldT.isRunner = false; oldT.runnerIndex = -1; oldT.types = typesOf(newRole); oldT.holds = holdsOf(newRole); }
+  toast(`🔄 ${np.name} takes over ${oldP ? oldP.name : 'the missing Runner'}'s spot as Runner!`);
+  sendStart(np);
+  // everybody else only needs the new names
+  for (const p of players.values()) if (p.id !== toId) send(p, { t: 'roster', runners: runnersInfo(), team: game.team });
+  broadcastLobby();
+  return true;
+}
+
+// A Clue Keeper lost their connection: their clues and decoder card go to another Clue Keeper, else to a
+// Mapper, else to anybody else in the round who is not a Runner. The leaver keeps theirs, in case they come back.
+// Returns false while there is nobody to take them (it is tried again on the next tick).
+function handOverClues(leaver) {
+  const clues = ((game.roles.get(leaver.id) || {}).advisors || []).filter(a => a.type === 'clue');
+  if (!clues.length) return true;
+  const has = (t, type) => ((game.roles.get(t.id) || {}).advisors || []).some(a => a.type === type);
+  const free = game.team.filter(t => t.id !== leaver.id && !t.isRunner && players.get(t.id) && players.get(t.id).connected);
+  const to = free.find(t => has(t, 'clue')) || free.find(t => has(t, 'map')) || free[0];
+  if (!to) return false;
+  const role = game.roles.get(to.id);
+  const fresh = clues.filter(a => !role.advisors.some(b => b.type === 'clue' && b.part === a.part && b.parts === a.parts));
+  if (!fresh.length) return true; // they already hold the same clue set
+  role.advisors.push(...fresh.map(a => Object.assign({}, a)));
+  to.types = [...new Set(role.advisors.map(a => a.type))];
+  to.holds = role.advisors.map(holding);
+  const np = players.get(to.id);
+  toast(`📜 ${leaver.name} left, so ${np.name} now holds their clues and decoder card.`);
+  sendStart(np);
+  for (const p of players.values()) if (p.id !== to.id) send(p, { t: 'roster', runners: runnersInfo(), team: game.team });
+  return true;
 }
 
 let last = Date.now();
@@ -517,7 +659,7 @@ setInterval(() => {
       const rp = players.get(rn.id);
       if (!rn.out && rp && !rp.connected) {
         if (!rn.lostAt) rn.lostAt = now;
-        if (now - rn.lostAt > 15000) {
+        if (now - rn.lostAt > R.dropSeconds * 1000) {
           const others = game.runners.filter(r => r !== rn && !r.out);
           if (game.runners[game.carrier] === rn || !others.length) { endGame('left', runnerName(rn)); break; }
           // someone else can still finish the heist: the lost Runner just slips out of the room
@@ -525,6 +667,10 @@ setInterval(() => {
           toast(`🔌 ${runnerName(rn)} lost their connection and slipped out. Keep going!`);
         }
       } else rn.lostAt = 0;
+    }
+    for (const t of game.team) {
+      const p = players.get(t.id);
+      if (phase === 'playing' && p && !p.connected && now - p.lostAt > R.clueHandover * 1000 && !game.handed.has(t.id) && handOverClues(t)) game.handed.add(t.id);
     }
     if (phase === 'playing') update(dt);
   }
@@ -552,6 +698,12 @@ wss.on('connection', ws => {
       const name = cleanName(m.name);
       const avatar = AVATARS.includes(m.avatar) ? m.avatar : AVATARS[0];
       let p = players.get(id);
+      if (!p && seatCount() >= R.maxPlayers) {
+        // the game is full: tell them and hang up (people who already have a seat can always come back)
+        ws.send(JSON.stringify({ t: 'full', max: R.maxPlayers }));
+        setTimeout(() => { try { ws.close(); } catch (e) {} }, 200);
+        return;
+      }
       if (p) {
         if (p.ws && p.ws !== ws) { try { p.ws.close(); } catch (e) {} }
         p.ws = ws; p.connected = true; p.name = name; p.avatar = avatar;
@@ -560,6 +712,11 @@ wss.on('connection', ws => {
         players.set(id, p);
       }
       me = p;
+      if (phase === 'playing' && game) {
+        game.handed.delete(id); // back again: if they leave once more, their clues are handed over again
+        const rn = runnerOf(id);
+        if (rn && !rn.out) toast(`🔌 ${p.name} is back!`);
+      }
       broadcastLobby();
       if (game && (phase === 'playing' || phase === 'ended')) {
         sendStart(p);
@@ -575,6 +732,19 @@ wss.on('connection', ws => {
       case 'lobby':
         if (isHost && phase === 'ended') { phase = 'lobby'; game = null; lastEnd = null; broadcastLobby(); }
         break;
+      case 'swap': // host: hand a disconnected Runner's critter to another player
+        if (isHost && phase === 'playing' && game) swapRunner(+m.runner, String(m.to || ''));
+        break;
+      case 'resetScores':
+        if (isHost && phase !== 'playing') { board = Score.makeBoard(); broadcastLobby(); }
+        break;
+      case 'react': { // quick emoji reactions, for everybody
+        const now = Date.now();
+        if (!REACTS.includes(m.e) || now - (me.reactAt || 0) < 700) break;
+        me.reactAt = now;
+        sendAll({ t: 'react', e: m.e, id: me.id, name: me.name, avatar: me.avatar });
+        break;
+      }
       case 'input':
         if (phase === 'playing' && game) {
           const rn = runnerOf(me.id);
@@ -596,6 +766,9 @@ wss.on('connection', ws => {
           if (rn) tryCode(rn, m.code);
         }
         break;
+      case 'see': // test mode only: switch the guard's eyes on or off
+        if (DEBUG) catSees = !!m.on;
+        break;
       case 'tp': // test mode only
         if (DEBUG && phase === 'playing' && game) {
           const rn = runnerOf(me.id);
@@ -607,7 +780,11 @@ wss.on('connection', ws => {
   ws.on('close', () => {
     if (me && me.ws === ws) {
       me.connected = false; me.ws = null; me.lostAt = Date.now();
-      const rn = runnerOf(me.id); if (rn) rn.input = { dx: 0, dy: 0 };
+      const rn = runnerOf(me.id);
+      if (rn) {
+        rn.input = { dx: 0, dy: 0 };
+        if (phase === 'playing' && !rn.out) toast(`🔌 ${me.name} lost their connection. The host can hand their critter to someone else.`);
+      }
       broadcastLobby();
     }
   });
