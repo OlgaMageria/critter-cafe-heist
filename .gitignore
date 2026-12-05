@@ -2,3 +2,5 @@ node_modules/
 *.log
 .DS_Store
 screenshots/
+.claude/settings.local.json
+.superpowers/

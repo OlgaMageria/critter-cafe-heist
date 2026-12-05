@@ -14,6 +14,116 @@ let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: SHOTS + '/' + name + '.png', fullPage: true }); };
 
+// Two rooms: 3 tabs on their own server (blind cat, random layouts). The host picks the mode,
+// Part 1 is played through over the page's WebSocket, then Part 2 must show a Classic room.
+async function twoRooms(browser) {
+  console.log('\n--- two rooms in the browser ---');
+  const port = PORT - 1;
+  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1' } });
+  await new Promise((res, rej) => {
+    let log = '';
+    const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
+    srv.stdout.on('data', d => { log += d; if (log.includes('is running')) { clearTimeout(t); res(); } });
+  });
+  const errors = [];
+  const tabs = [];
+  try {
+    for (const name of ['Ana', 'Ben', 'Cleo']) {
+      const bctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const page = await bctx.newPage();
+      const T = { name, page, start: null, last: null, server: null, starts: 0 };
+      page.on('console', m => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
+      page.on('pageerror', e => errors.push(name + ': ' + e.message));
+      await page.routeWebSocket(/\/ws$/, ws => {
+        const server = ws.connectToServer(); T.server = server;
+        ws.onMessage(m => server.send(m));
+        server.onMessage(m => {
+          const j = JSON.parse(m);
+          if (j.t === 'start') { T.start = j; T.starts++; } else if (j.t === 's') T.last = j;
+          ws.send(m);
+        });
+      });
+      await page.goto('http://localhost:' + port);
+      await page.fill('#nameInput', name);
+      await page.click('#joinBtn');
+      await sleep(300);
+      tabs.push(T);
+    }
+    const [host] = tabs;
+    ok(await host.page.isVisible('#modeTwo') && await host.page.isEnabled('#modeTwo'), 'the host can pick Two rooms with 3 players');
+    await host.page.click('#modeTwo'); await sleep(300);
+    ok((await tabs[1].page.textContent('#modeNote')).includes('Two rooms'), 'the other players see the picked mode');
+    await shot(host.page, '8-two-lobby');
+    await host.page.click('#startBtn'); await sleep(900);
+    const R = host.start.room, keys = host.start.debug.keys;
+    const A = tabs.find(t => t.start.role.isRunner && t.start.role.runnerIndex === 0);
+    const B = tabs.find(t => t.start.role.isRunner && t.start.role.runnerIndex === 1);
+    const spec = tabs.find(t => !t.start.role.isRunner);
+    ok(A && B && spec && R.twoRoom, 'two Runners and one specialist in a two-room map');
+    ok((await A.page.textContent('#partPill')).includes('Part 1 of 2'), 'the HUD says Part 1 of 2');
+    const ratio = async (page, sel) => page.$eval(sel, c => c.width / c.height);
+    ok(Math.abs(await ratio(A.page, '#shared') - 2.3) < 0.01, 'the Runner view is 23 x 10');
+    ok((await spec.page.$$('.keyset')).length === 2, 'the only Clue Keeper sees clues for both keys');
+    ok(Math.abs(await spec.page.$eval('#panels canvas', c => c.width / c.height) - 2.3) < 0.01, 'the Mapper sees the whole two-room map');
+    ok((await A.page.textContent('#hint')).includes('middle door') && (await B.page.textContent('#hint')).includes('exit key'), 'each Runner is told their own goal');
+    await shot(A.page, '9-two-runnerA');
+    await shot(spec.page, '10-two-specialist');
+
+    const tp = async (T, x, y) => { T.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(250); };
+    const use = async T => { T.server.send(JSON.stringify({ t: 'interact' })); await sleep(300); };
+    const meOf = T => T.last.rs[T.start.role.runnerIndex];
+    const besides = async (T, s) => {
+      for (const [dx, dy] of [[0.5, 1.5], [0.5, -0.5], [-0.5, 0.5], [1.5, 0.5]]) {
+        await tp(T, s.x + dx, s.y + dy);
+        if (Math.abs(meOf(T).x - (s.x + dx)) < 0.01 && Math.abs(meOf(T).y - (s.y + dy)) < 0.01) return;
+      }
+    };
+    const side = i => (R.halves[i].x0 > R.middle ? R.middle + 1.5 : R.middle - 0.5);
+    await besides(A, R.solids.find(s => s.id === keys.door)); await use(A);
+    await besides(B, R.solids.find(s => s.id === keys.exit)); await use(B);
+    ok(A.last.kd === 0 && B.last.ke === 1, 'both keys found');
+    await tp(A, side(0), R.door.y); await sleep(200);
+    ok(await A.page.$eval('#actBtn', b => b.textContent) === 'USE', 'next to the middle door with the key the button says USE');
+    await A.page.keyboard.press('e'); await sleep(300);
+    ok(A.last.dop === 1, 'pressing E opens the middle door');
+    await shot(spec.page, '11-two-door-open');
+    await tp(B, side(1), R.door.y);
+    const dir = R.halves[0].x0 > R.middle ? 1 : -1;
+    B.server.send(JSON.stringify({ t: 'input', dx: dir, dy: 0 })); await sleep(900);
+    B.server.send(JSON.stringify({ t: 'input', dx: 0, dy: 0 })); await sleep(200);
+    const nearExit = { left: [1, 0], right: [-1, 0], top: [0, 1], bottom: [0, -1] }[R.exit.side];
+    await tp(B, R.keypad.x + nearExit[0], R.keypad.y + nearExit[1]); await use(B);
+    ok(B.last.ul === 1, 'Runner B unlocks the exit');
+    await tp(A, R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
+    await tp(B, R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
+    await sleep(900);
+    ok(tabs.every(t => t.starts === 2 && t.start.part === 2), 'both out: Part 2 starts');
+    ok((await A.page.textContent('#partPill')).includes('Part 2 of 2'), 'the HUD says Part 2 of 2');
+    ok(Math.abs(await ratio(A.page, '#shared') - 1.6) < 0.01, 'the Runner view is back to 16 x 10');
+    ok((await spec.page.$$('.keyset')).length === 0 && (await spec.page.$$('.decoder')).length === 1, 'the Clue Keeper now has croissant clues and the decoder card');
+    await shot(A.page, '12-two-part2');
+    // end it quickly (bust): the end screen must replay both parts without errors
+    const P2 = host.start.room, dbg2 = host.start.debug;
+    const np = { left: [1, 0], right: [-1, 0], top: [0, 1], bottom: [0, -1] }[P2.exit.side];
+    for (const c of P2.solids.filter(s => s.kind === 'cupboard' && s.id !== dbg2.truth)) {
+      if (await host.page.isVisible('#endOverlay')) break;
+      await besides(A, c); await use(A);
+    }
+    for (let i = 0; i < 4 && !(await host.page.isVisible('#endOverlay')); i++) {
+      await tp(A, P2.keypad.x + np[0], P2.keypad.y + np[1]);
+      A.server.send(JSON.stringify({ t: 'code', code: dbg2.code === '111' ? '222' : '111' })); await sleep(3300);
+    }
+    ok(await host.page.isVisible('#endOverlay'), 'the round ends');
+    ok((await host.page.textContent('#reveal')).includes('key'), 'the end screen says where the keys were');
+    await sleep(1500);
+    await shot(host.page, '13-two-end');
+    ok(errors.length === 0, 'no errors in the browser console (two rooms)' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  } finally {
+    for (const t of tabs) await t.page.context().close();
+    srv.kill();
+  }
+}
+
 (async () => {
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
   // test mode with a seeing guard, always the first kitchen layout
@@ -168,6 +278,7 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: SH
     const other = tabs.find(t => t !== host && t !== run2);
     ok((await other.page.$$('.floater')).length === 1, 'a reaction floats up on the other screens');
     ok(errors.length === 0, 'no errors in the browser console' + (errors.length ? ': ' + errors.join(' | ') : ''));
+    await twoRooms(browser);
   } catch (e) { console.error(e); fails++; }
   await browser.close();
   srv.kill();

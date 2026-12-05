@@ -11,11 +11,11 @@ function buildStatements(R, cupboards) {
   const feats = [...new Set(cupboards.flatMap(c => R.neighbors[c.id] || []))].sort();
   for (const n of feats) {
     list.push({
-      text: `It is right next to the ${n.toLowerCase()}.`,
+      text: `It is right next to the ${n.toLowerCase()}.`, place: true,
       test: c => (R.neighbors[c.id] || []).includes(n)
     });
     list.push({
-      text: `It is NOT next to the ${n.toLowerCase()}.`,
+      text: `It is NOT next to the ${n.toLowerCase()}.`, place: true,
       test: c => !(R.neighbors[c.id] || []).includes(n)
     });
   }
@@ -25,8 +25,8 @@ function buildStatements(R, cupboards) {
   // walls: only the ones that actually have containers on them (a corner container touches two)
   const wallNames = [...new Set(cupboards.flatMap(c => R.walls[c.id] || []))];
   for (const wall of wallNames) {
-    list.push({ text: `It is on the ${wall} wall.`, test: c => (R.walls[c.id] || []).includes(wall) });
-    list.push({ text: `It is NOT on the ${wall} wall.`, test: c => !(R.walls[c.id] || []).includes(wall) });
+    list.push({ text: `It is on the ${wall} wall.`, place: true, test: c => (R.walls[c.id] || []).includes(wall) });
+    list.push({ text: `It is NOT on the ${wall} wall.`, place: true, test: c => !(R.walls[c.id] || []).includes(wall) });
   }
   return list;
 }
@@ -46,7 +46,9 @@ function candidates(set, cupboards) {
 
 // Returns an array of 2-3 clue strings for the given truth container id,
 // or null if this room has no fair clue set for it.
-function makeClues(R, truth) {
+// opts.needPlace: every set has at least one furniture or wall clue, so the Mapper is always needed
+// (used by the small two-room rooms, where "NOT red, NOT blue, NOT green" would otherwise do).
+function makeClues(R, truth, opts) {
   const cupboards = R.solids.filter(s => s.kind === 'cupboard');
   const T = cupboards.find(c => c.id === truth);
   if (!T) return null;
@@ -66,6 +68,10 @@ function makeClues(R, truth) {
         triples.push(t);
       }
     }
+  }
+  if (opts && opts.needPlace) {
+    const placed = set => set.some(st => st.place);
+    for (const list of [pairs, triples]) { const keep = list.filter(placed); list.length = 0; list.push(...keep); }
   }
   if (!pairs.length && !triples.length) return null;
   // prefer three short clues most of the time (more to think about), pairs sometimes

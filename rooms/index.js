@@ -27,23 +27,20 @@ const COLORS = {
   g: { id: 'green', name: 'Green', fill: '#9be3a8' },
   p: { id: 'purple', name: 'Purple', fill: '#c9a6ff' },
   o: { id: 'orange', name: 'Orange', fill: '#ffb561' },
-  y: { id: 'yellow', name: 'Yellow', fill: '#ffe27a' }
+  y: { id: 'yellow', name: 'Yellow', fill: '#ffe27a' },
+  // two-room maps have 8 containers, so they get two more colors
+  c: { id: 'teal', name: 'Teal', fill: '#7fe0d8' },
+  m: { id: 'pink', name: 'Pink', fill: '#ffb3d9' }
 };
 
 const W = BASE.W, H = BASE.H;
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-function buildRoom(themeKey, index) {
-  const theme = THEMES[themeKey];
-  const lay = theme.layouts[index];
-  const where = `${themeKey} layout ${index + 1}`;
-  // layouts are written as the 8 x 14 playable floor; the wall ring is added here
-  if (lay.rows.length !== H - 2) throw new Error(`${where}: needs ${H - 2} rows`);
-  lay.rows.forEach((r, i) => { if (r.length !== W - 2) throw new Error(`${where}: row ${i + 1} needs ${W - 2} characters, has ${r.length}`); });
-  const wallRow = '#'.repeat(W);
-  const rows = [wallRow, ...lay.rows.map(r => '#' + r + '#'), wallRow];
-
-  const solids = [], boxes = [], notes = [], starts = [], exitTiles = [];
+// Turns ASCII rows (with the wall ring) into solids, boxes, notes, start spots and exit tiles.
+// opts.middle: the map may have a middle wall ('|') and a 2-tile middle door ('=') in column opts.middle.
+function parseMap(theme, rows, W, H, where, opts) {
+  opts = opts || {};
+  const solids = [], boxes = [], notes = [], starts = [], exitTiles = [], wallTiles = [], doorTiles = [];
   const seen = rows.map(r => r.split('').map(() => false));
   const cupboardTiles = {};
   const counts = {};
@@ -54,6 +51,12 @@ function buildRoom(themeKey, index) {
       const border = x === 0 || y === 0 || x === W - 1 || y === H - 1;
       if (border) { if (c !== '#') throw new Error(`${where}: the outer ring must be # (x${x} y${y})`); continue; }
       if (c === '#') throw new Error(`${where}: # inside the room (x${x} y${y})`);
+      if (c === '|' || c === '=') {
+        if (x !== opts.middle) throw new Error(`${where}: '${c}' is only allowed in the middle wall column (x${x} y${y})`);
+        (c === '|' ? wallTiles : doorTiles).push({ x, y });
+        continue;
+      }
+      if (opts.middle && x === opts.middle) throw new Error(`${where}: the middle column must be | or = (x${x} y${y})`);
       if (c === '.') continue;
       if (c === 'x') { boxes.push({ x, y, w: 1, h: 1 }); continue; }
       if (c === 'n') { notes.push({ x: x + 0.5, y: y + 0.5 }); continue; }
@@ -86,19 +89,16 @@ function buildRoom(themeKey, index) {
       counts[c] = (counts[c] || 0) + 1;
       solids.push({
         id: slug(def.name) + (counts[c] > 1 ? '-' + counts[c] : ''),
-        kind: def.kind, name: def.name, emoji: def.emoji, x: x0, y: y0, w, h, fill: def.fill, _ch: c
+        kind: def.kind, name: def.name, emoji: def.emoji, x: x0, y: y0, w, h, fill: def.fill
       });
     }
   }
-  // fix ids of repeated furniture so every piece has a number (name, name-2, ...) and drop helper field
-  solids.forEach(s => { delete s._ch; });
+  return { solids, boxes, notes, starts, exitTiles, wallTiles, doorTiles, cupboardTiles };
+}
 
-  if (Object.keys(cupboardTiles).length !== 6) throw new Error(`${where}: needs all 6 containers (r b g p o y)`);
-  if (notes.length !== 3) throw new Error(`${where}: needs exactly 3 note spots (n), has ${notes.length}`);
-  for (let i = 0; i < 4; i++) if (!starts[i]) throw new Error(`${where}: start spot ${i + 1} is missing`);
+// the 2 exit tiles must touch each other and run along an outer wall
+function makeExit(exitTiles, W, H, where) {
   if (exitTiles.length !== 2) throw new Error(`${where}: exit E needs exactly 2 tiles`);
-
-  // exit: 2 tiles next to a wall
   const ex0 = Math.min(...exitTiles.map(t => t.x)), ex1 = Math.max(...exitTiles.map(t => t.x));
   const ey0 = Math.min(...exitTiles.map(t => t.y)), ey1 = Math.max(...exitTiles.map(t => t.y));
   const exit = { x: ex0, y: ey0, w: ex1 - ex0 + 1, h: ey1 - ey0 + 1 };
@@ -108,11 +108,14 @@ function buildRoom(themeKey, index) {
   else if (exit.w === 2 && exit.y === 1) exit.side = 'top';
   else if (exit.w === 2 && exit.y === H - 2) exit.side = 'bottom';
   else throw new Error(`${where}: exit must run along a wall`);
+  return exit;
+}
 
-  // which things stand next to each container, and which walls it touches (used for clues)
+// which things stand next to each container (walls and doors don't count), and which walls of its
+// room it touches. bounds: the room's floor tiles { x0, x1, y0, y1 } (a half, in a two-room map)
+function containerFacts(cups, others, bounds) {
   const neighbors = {}, walls = {};
-  const cups = solids.filter(s => s.kind === 'cupboard');
-  const others = solids.filter(s => s.kind !== 'cupboard');
+  others = others.filter(o => o.kind !== 'wall' && o.kind !== 'door');
   for (const c of cups) {
     const names = new Set();
     for (const o of others) {
@@ -124,12 +127,34 @@ function buildRoom(themeKey, index) {
     }
     neighbors[c.id] = [...names];
     const wl = [];
-    if (c.y === 1) wl.push('top');
-    if (c.y === H - 2) wl.push('bottom');
-    if (c.x === 1) wl.push('left');
-    if (c.x === W - 2) wl.push('right');
+    if (c.y === bounds.y0) wl.push('top');
+    if (c.y === bounds.y1) wl.push('bottom');
+    if (c.x === bounds.x0) wl.push('left');
+    if (c.x === bounds.x1) wl.push('right');
     walls[c.id] = wl;
   }
+  return { neighbors, walls };
+}
+
+function buildRoom(themeKey, index) {
+  const theme = THEMES[themeKey];
+  const lay = theme.layouts[index];
+  const where = `${themeKey} layout ${index + 1}`;
+  // layouts are written as the 8 x 14 playable floor; the wall ring is added here
+  if (lay.rows.length !== H - 2) throw new Error(`${where}: needs ${H - 2} rows`);
+  lay.rows.forEach((r, i) => { if (r.length !== W - 2) throw new Error(`${where}: row ${i + 1} needs ${W - 2} characters, has ${r.length}`); });
+  const wallRow = '#'.repeat(W);
+  const rows = [wallRow, ...lay.rows.map(r => '#' + r + '#'), wallRow];
+  const { solids, boxes, notes, starts, exitTiles, cupboardTiles } = parseMap(theme, rows, W, H, where);
+
+  if (Object.keys(cupboardTiles).length !== 6) throw new Error(`${where}: needs all 6 containers (r b g p o y)`);
+  if (notes.length !== 3) throw new Error(`${where}: needs exactly 3 note spots (n), has ${notes.length}`);
+  for (let i = 0; i < 4; i++) if (!starts[i]) throw new Error(`${where}: start spot ${i + 1} is missing`);
+  const exit = makeExit(exitTiles, W, H, where);
+
+  // which things stand next to each container, and which walls it touches (used for clues)
+  const cups = solids.filter(s => s.kind === 'cupboard');
+  const { neighbors, walls } = containerFacts(cups, solids.filter(s => s.kind !== 'cupboard'), { x0: 1, x1: W - 2, y0: 1, y1: H - 2 });
 
   const route = lay.route.map(([x, y, pause]) => ({ x, y, pause }));
   const room = Object.assign({}, BASE, {
@@ -269,4 +294,4 @@ function pickRoom(prev) {
   return getRoom(p.key, p.index);
 }
 
-module.exports = { THEMES, LIST, buildRoom, validateRoom, getRoom, pickRoom, spawnWaypoint, tuneRoom };
+module.exports = { THEMES, LIST, COLORS, W, H, buildRoom, validateRoom, getRoom, pickRoom, spawnWaypoint, tuneRoom, parseMap, makeExit, containerFacts };

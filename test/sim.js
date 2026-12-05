@@ -189,6 +189,7 @@ async function scenario(n) {
   }
   ok(runner.last && typeof runner.last.tl === 'number' && runner.last.tl < cs[0].start.timeLimit, 'timer is counting down (' + runner.last.tl + ')');
   ok(typeof runner.last.pn === 'number' && runner.last.px >= 1, 'radar blip data is sent');
+  ok(Array.isArray(runner.last.cats) && runner.last.cats.length === 1 && runner.last.cats[0].x === runner.last.gx && runner.last.cats[0].pn === runner.last.pn, 'the state lists every cat (1 in Classic)');
   cs[0].send({ t: 'again' });
   await sleep(200);
   ok(!cs.some(c => c.end), 'round is still running');
@@ -362,6 +363,7 @@ async function doorFlow() {
   ok(end.reveal.clues.length >= 1 && end.reveal.noteSyms.join('') === dbg.noteSyms.join(''), 'the end reveals the clues and the note symbols');
   const rp = end.replay;
   ok(rp && rp.frames.length >= 4 && rp.frames.every(f => f.r.length === 2 && f.g.length === 3), 'the replay has ' + (rp && rp.frames.length) + ' frames with both runners and the cat');
+  ok(rp.frames.every(f => f.gs && f.gs.length === 1 && f.gs[0][0] === f.g[0]), 'replay frames list every cat');
   ok(rp.frames.every((f, i) => i === 0 || f.t >= rp.frames[i - 1].t), 'replay frames are in time order');
   ok(rp.events.length === clueKeeper.evs.length, 'the replay holds every event of the round');
   ok(rp.runners.length === 2 && rp.runners[0].name, 'the replay knows the runners');
@@ -395,8 +397,9 @@ async function bust(c, room, truth) {
 // Joining while a round runs: you watch it, then you play from the next one. Plus scores over rounds and reactions.
 async function lateJoin() {
   console.log('\n--- joining mid-round, scores across rounds, reactions ---');
-  const a = client('L0'), b = client('L1');
-  await a.joined(); await b.joined(); await waitFor(() => a.lobby.players.length === 2);
+  // one after the other, so L0 is surely the host (joins on separate sockets can overtake each other)
+  const a = client('L0'); await a.joined();
+  const b = client('L1'); await b.joined(); await waitFor(() => a.lobby.players.length === 2);
   a.send({ t: 'start' }); await waitFor(() => inGame(a) && inGame(b));
   R = a.start.room;
   const late = client('Late');
@@ -483,6 +486,158 @@ async function swapFlow() {
   await sleep(200);
 }
 
+// ----- Two-rooms mode -----
+const Two = require('../rooms/two.js');
+const { solveClues } = require('../clues.js');
+const halfOf = (x) => R.halves.findIndex(h => x >= h.x0 && x < h.x1 + 1);
+// next to the middle door, on the side of room i
+const doorSide = i => ({ x: R.halves[i].x0 > R.middle ? R.middle + 1.5 : R.middle - 0.5, y: R.door.y });
+async function startTwo(n, label) {
+  const cs = [];
+  for (let i = 0; i < n; i++) { const c = client(label + i); cs.push(c); await c.joined(); }
+  cs[0].send({ t: 'mode', mode: 'two' });
+  await waitFor(() => cs.every(c => c.lobby && c.lobby.mode === 'two'));
+  cs[0].send({ t: 'start' });
+  await waitFor(() => cs.every(inGame));
+  R = cs[0].start.room;
+  const A = cs.find(c => c.start.role.isRunner && c.idx() === 0);
+  const B = cs.find(c => c.start.role.isRunner && c.idx() === 1);
+  const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  const use = async (c) => { c.send({ t: 'interact' }); await sleep(200); };
+  return { cs, A, B, tp, use };
+}
+const walk = async (c, dx, dy, ms) => { c.send({ t: 'input', dx, dy }); await sleep(ms); c.send({ t: 'input', dx: 0, dy: 0 }); await sleep(100); };
+
+async function twoRoomFlow() {
+  console.log('\n--- two rooms: 4 players, the whole round ---');
+  const { cs, A, B, tp, use } = await startTwo(4, 'T');
+  const st = cs[0].start;
+  ok(cs.every(c => c.lobby.mode === 'two'), 'everyone sees that the host picked Two rooms');
+  ok(st.mode === 'two' && st.part === 1 && R.W === 23 && R.twoRoom, 'Part 1 is a 23 x 10 two-room map: ' + R.title + ' / ' + R.layoutName);
+  ok(st.timeLimit === 300, 'one 5:00 timer for the whole round');
+  ok(cs.filter(c => c.start.role.isRunner).length === 2 && A && B, 'exactly 2 Runners');
+  ok(halfOf(A.me().x) === 0 && halfOf(B.me().x) === 1, 'Runner A starts in the exit room, Runner B in the back room');
+  ok(A.last.cats.length === 2 && halfOf(A.last.cats[0].x) === 0 && halfOf(A.last.cats[1].x) === 1, 'one cat in each room');
+  const keys = st.debug.keys;
+  const sets = cs.flatMap(c => (c.start.role.advisors || []).filter(a => a.type === 'clue').flatMap(a => a.keySets || []));
+  const doorSet = sets.find(x => x.key === 'door'), exitSet = sets.find(x => x.key === 'exit');
+  ok(doorSet && doorSet.room === 'exit' && exitSet && exitSet.room === 'back', 'the Clue Keepers hold clues for both keys');
+  ok(doorSet && JSON.stringify(solveClues(Two.halfRoom(R, 0), doorSet.statements)) === JSON.stringify([keys.door]), 'the exit-room clues point to the middle-door key');
+  ok(exitSet && JSON.stringify(solveClues(Two.halfRoom(R, 1), exitSet.statements)) === JSON.stringify([keys.exit]), 'the back-room clues point to the exit key');
+  ok(!JSON.stringify(st.team).match(/statements|"digit"/), 'the team board leaks no clues');
+
+  // B opens a wrong container in the back room first: alarm, and only the back-room cat hears it
+  const wrongB = R.solids.find(s => s.kind === 'cupboard' && s.half === 1 && s.id !== keys.exit);
+  let sp = standAt(cupCenter(wrongB)); await tp(B, sp.x, sp.y); await use(B);
+  ok(B.last.al >= R.wrongPenalty - 1, 'a wrong container costs alarm in Part 1 too');
+  // the keys
+  sp = standAt(cupCenter(R.solids.find(s => s.id === keys.door))); await tp(A, sp.x, sp.y); await use(A);
+  ok(A.last.kd === 0 && A.evs.some(e => e.k === 'key' && e.key === 'door'), 'Runner A finds the middle-door key');
+  sp = standAt(cupCenter(R.solids.find(s => s.id === keys.exit))); await tp(B, sp.x, sp.y); await use(B);
+  ok(B.last.ke === 1 && B.evs.some(e => e.k === 'key' && e.key === 'exit'), 'Runner B finds the exit key');
+  // A opens the middle door, B comes through
+  let ds = doorSide(0); await tp(A, ds.x, ds.y); await use(A);
+  ok(A.last.dop === 1 && A.last.kd === -1 && A.evs.some(e => e.k === 'mdoor'), 'Runner A opens the middle door with the key');
+  ds = doorSide(1); await tp(B, ds.x, ds.y);
+  const dirToA = R.halves[0].x0 > R.middle ? 1 : -1;
+  await walk(B, dirToA, 0, 900);
+  ok(halfOf(B.me().x) === 0, 'Runner B walks through the open middle door');
+  // B unlocks the exit with the key
+  const pad = standAtKeypad(); await tp(B, pad.x, pad.y); await use(B);
+  ok(B.last.ul === 1 && B.last.ke === -1, 'Runner B unlocks the exit with the key');
+  const alBefore = B.last.al;
+  const mat = { x: R.exit.x + R.exit.w / 2, y: R.exit.y + R.exit.h / 2 };
+  await tp(A, mat.x, mat.y); await sleep(200);
+  ok(A.me().o === 1 && cs.every(c => c.starts === 1), 'Runner A steps out; Part 1 is not over until both are out');
+  await tp(B, mat.x, mat.y);
+  await waitFor(() => cs.every(c => c.starts === 2 && c.last && c.last.rs && c.last.rs.every(r => !r.o)));
+
+  // ----- Part 2: a Classic room -----
+  const st2 = cs[0].start;
+  ok(cs.every(c => c.starts === 2 && c.start.part === 2), 'both out: everyone gets Part 2');
+  R = st2.room;
+  ok(R.W === 16 && !R.twoRoom && R.notes.length === 3, 'Part 2 is a Classic room: ' + R.title + ' / ' + R.layoutName);
+  ok(st2.tl < 300 && st2.tl > 200 && st2.timeLimit === 300, 'the timer keeps running (' + st2.tl + ' s left)');
+  ok(st2.al > 0 && st2.al <= alBefore + 0.01, 'the alarm carries over (' + alBefore + ' -> ' + st2.al + ')');
+  ok(A.start.role.runnerIndex === 0 && B.start.role.runnerIndex === 1 && cs.every(c => c.start.role.isRunner === (c === A || c === B)), 'nobody changes job between the parts');
+  ok(cs[0].last.cats.length === 1, 'one cat in Part 2');
+  const keeper = cs.find(c => (c.start.role.advisors || []).some(a => a.type === 'clue'));
+  ok(keeper.start.role.advisors.find(a => a.type === 'clue').statements.length >= 1 && keeper.start.role.advisors.find(a => a.type === 'clue').decoder.length >= 3, 'in Part 2 the Clue Keeper gets croissant clues and the decoder card');
+  const dbg = st2.debug;
+  for (let i = 0; i < 3; i++) { await tp(A, R.notes[i].x, R.notes[i].y); await use(A); }
+  const pad2 = standAtKeypad(); await tp(A, pad2.x, pad2.y); await use(A);
+  A.send({ t: 'code', code: dbg.code }); await sleep(200);
+  ok(A.last.ul === 1, 'Part 2: the door code works');
+  sp = standAt(cupCenter(R.solids.find(s => s.id === dbg.truth))); await tp(B, sp.x, sp.y); await use(B);
+  ok(B.last.cro === 1 && B.last.car === 1, 'Part 2: Runner B carries the croissant');
+  const mat2 = { x: R.exit.x + R.exit.w / 2, y: R.exit.y + R.exit.h / 2 };
+  await tp(B, mat2.x, mat2.y);
+  await waitFor(() => cs.every(c => c.end));
+  const end = cs[0].end;
+  ok(end && end.win, 'the round is won when the croissant gets out of Part 2');
+  const labels = (end.score.parts || []).map(x => x.label).join(' | ');
+  ok(/key/.test(labels) && /Middle door/.test(labels) && /two rooms/.test(labels) && /croissant got out/.test(labels), 'one score for both parts: ' + labels);
+  ok(end.replay.parts && end.replay.parts.length === 2 && end.replay.parts[0].room.twoRoom && end.replay.parts[1].t0 > 0, 'one replay with both parts');
+  ok(end.replay.frames.some(f => f.gs.length === 2) && end.replay.frames.some(f => f.gs.length === 1), 'the replay has two cats in Part 1 and one in Part 2');
+  ok(end.reveal.keys && end.reveal.keys.door && end.reveal.keys.exit, 'the end reveals where the keys were');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+async function twoRoomRules() {
+  console.log('\n--- two rooms: the middle door and the cats ---');
+  const { cs, A, B, tp, use } = await startTwo(3, 'U');
+  const keys = cs[0].start.debug.keys;
+  const towardDoor = i => (R.halves[i].x0 > R.middle ? -1 : 1);
+  let ds = doorSide(1); await tp(B, ds.x, ds.y);
+  await walk(B, towardDoor(1), 0, 600);
+  ok(halfOf(B.me().x) === 1, 'the closed middle door stops Runner B');
+  ds = doorSide(0); await tp(A, ds.x, ds.y);
+  await walk(A, towardDoor(0), 0, 600);
+  ok(halfOf(A.me().x) === 0, 'the closed middle door stops Runner A');
+  // A wrong container in the back room: only that room's cat hears it
+  const wrongB = R.solids.find(s => s.kind === 'cupboard' && s.half === 1 && s.id !== keys.exit);
+  let sp = standAt(cupCenter(wrongB)); await tp(B, sp.x, sp.y); await use(B);
+  ok(B.last.cats[1].a === 1 && B.last.cats[0].a === 0, 'a noise alerts only the cat of that room');
+  ok([2, 3].includes(B.last.cats[1].m) && ![2, 3].includes(B.last.cats[0].m), 'only that cat goes to look');
+  // open the door
+  sp = standAt(cupCenter(R.solids.find(s => s.id === keys.door))); await tp(A, sp.x, sp.y); await use(A);
+  ds = doorSide(0); await tp(A, ds.x, ds.y);
+  ok(A.last.kd === 0, 'Runner A holds the middle-door key');
+  await use(A);
+  ok(A.last.dop === 1, 'the middle door is open');
+  await walk(A, towardDoor(0), 0, 1000);
+  ok(halfOf(A.me().x) === 0, 'Runner A can never go through the middle door');
+  const a0 = { ...A.me() };
+  await tp(A, R.door.x, R.door.y);
+  ok(Math.abs(A.me().x - a0.x) < 0.01, 'Runner A cannot even stand in the doorway');
+  await tp(B, R.door.x, R.door.y);
+  ok(Math.abs(B.me().x - R.door.x) < 0.01, 'Runner B can stand in the open doorway');
+  await walk(B, towardDoor(1), 0, 500);
+  ok(halfOf(B.me().x) === 0, 'and step into the exit room');
+  await walk(B, -towardDoor(1), 0, 900);
+  ok(halfOf(B.me().x) === 1, 'and go back to the back room');
+  ok(cs.every(c => !c.end), 'the round goes on');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+async function twoRoomFallback() {
+  console.log('\n--- two rooms needs 3 players ---');
+  const cs = [];
+  for (let i = 0; i < 2; i++) { const c = client('V' + i); cs.push(c); await c.joined(); }
+  cs[0].send({ t: 'mode', mode: 'two' });
+  await waitFor(() => cs[1].lobby && cs[1].lobby.mode === 'two');
+  cs[0].send({ t: 'start' });
+  await waitFor(() => cs.every(inGame));
+  ok(cs[0].start.mode === 'classic' && !cs[0].start.room.twoRoom, 'with 2 players the round is Classic');
+  ok(cs.some(c => c.toasts.some(t => t.includes('needs 3 players'))), 'and everyone is told why');
+  cs[1].send({ t: 'mode', mode: 'classic' }); await sleep(200);
+  ok(cs[0].lobby.mode === 'two', 'only the host can change the mode');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
 function unitTests() {
   console.log('\n--- rooms ---');
   const { makeClues, solveClues } = require('../clues.js');
@@ -519,6 +674,96 @@ function unitTests() {
   }
   ok(bad === 0, 'every clue set points to exactly one container (' + bad + ' bad of ' + runs + ')');
   ok(tooMany === 0 && tooFew === 0, 'every clue set has 2 or 3 clues');
+
+  console.log('\n--- two rooms ---');
+  const Two = require('../rooms/two.js');
+  ok(Two.LIST.length === 6, '6 two-room layouts (2 per theme)');
+  let tp = [];
+  for (const r of Two.LIST) for (const m of [false, true]) tp = tp.concat(Two.validateTwoRoom(Two.buildTwoRoom(r.key, r.index, m), makeClues));
+  ok(tp.length === 0, 'every two-room layout is fair, mirrored or not' + (tp.length ? ' -> ' + tp.slice(0, 6).join('; ') : ''));
+  const t0 = Two.buildTwoRoom('kitchen', 0, false), t1 = Two.buildTwoRoom('kitchen', 0, true);
+  ok(t0.W === 23 && t0.H === 10 && t0.twoRoom, 'two-room maps are 23 x 10');
+  ok(t0.halves.every(h => h.cups.length === 4) && new Set(t0.solids.filter(s => s.kind === 'cupboard').map(s => s.id)).size === 8, '4 containers per room, 8 different colors');
+  ok((t0.exit.x < 11) !== (t1.exit.x < 11), 'mirroring moves the exit room to the other side');
+  ok(t0.solids.some(s => s.id === 'mdoor' && s.x === 11 && s.h === 2), 'the middle door sits in the middle wall');
+  ok(t0.starts.length === 2 && (t0.starts[0].x < 11) === (t0.exit.x < 11), 'Runner A starts in the room with the exit');
+  ok(t0.guard.range === t0.twoRoomCat.range && t0.touchPenalty === t0.twoRoomCat.touchPenalty && t0.timeLimit === t0.twoRoomTime, 'two-room cats and timer use the two-room settings');
+  let dull = 0, twoRuns = 0;
+  for (const r of Two.LIST) {
+    const room = Two.buildTwoRoom(r.key, r.index, false);
+    for (const i of [0, 1]) {
+      const h = Two.halfRoom(room, i);
+      for (const id of room.halves[i].cups) for (let k = 0; k < 20; k++) {
+        const cl = makeClues(h, id, { needPlace: true }); twoRuns++;
+        const res = cl && solveClues(h, cl);
+        if (!res || res.length !== 1 || res[0] !== id || cl.every(x => x.startsWith('It is NOT the ') && !/next to|wall/.test(x))) dull++;
+      }
+    }
+  }
+  ok(dull === 0, 'two-room clues single out one container and always need the map (' + dull + ' bad of ' + twoRuns + ')');
+  const picked = new Set(); let prevTwo = null, twoRepeats = 0, mirrored = 0;
+  for (let i = 0; i < 300; i++) {
+    const r = Two.pickTwoRoom(prevTwo);
+    if (prevTwo && prevTwo.key === r.id && prevTwo.index === r.layoutIndex) twoRepeats++;
+    if (r.mirrored) mirrored++;
+    picked.add(r.id + r.layoutIndex); prevTwo = { key: r.id, index: r.layoutIndex };
+  }
+  ok(picked.size === 6 && twoRepeats === 0 && mirrored > 60 && mirrored < 240, 'two-room picker: all 6 layouts, never twice in a row, mirrored about half the time');
+  let sameTheme = 0;
+  for (let i = 0; i < 100; i++) { const c = Two.otherTheme('kitchen'); if (c.id === 'kitchen' || c.twoRoom) sameTheme++; }
+  ok(sameTheme === 0, 'Part 2 is a Classic room from another theme');
+
+  console.log('\n--- two rooms: cats stay in their own rooms (server ticks, no sockets) ---');
+  {
+    const Srv = require('../server.js');
+    for (let i = 0; i < 3; i++) Srv.players.set('cat-p' + i, { id: 'cat-p' + i, name: 'P' + i, avatar: '🐭', ws: null, connected: true, lostAt: 0 });
+    let crossed = 0, inWall = 0, trials = 0;
+    for (let trial = 0; trial < 150; trial++) {
+      Srv.startTwo([...Srv.players.values()]);
+      const g = Srv.game, room = Srv.R;
+      g.dop = true; // the middle door is open
+      const backLeft = room.halves[1].x0 < room.middle, dir = backLeft ? 1 : -1;
+      const B = g.runners[1], cat = g.guards[1];
+      // B runs from the back room through the open door, the back-room cat right behind, chasing
+      B.x = room.middle + 0.5 - dir * (1.6 + Math.random()); B.y = room.door.y - 0.5 + Math.random() * 0.6;
+      cat.x = B.x - dir * (1.2 + Math.random() * 1.5); cat.y = B.y + (Math.random() - 0.5);
+      Object.assign(cat, { mode: 'chase', target: B, tx: B.x, ty: B.y, lost: 0, chaseT: 0, calm: 0 });
+      Object.assign(g.guards[0], { mode: 'sit', sit: 999, x: room.halves[0].x0 + 0.5, y: 8.5 });
+      B.input = { dx: dir, dy: 0 };
+      const walls = room.solids.filter(s => s.kind === 'wall' || s.kind === 'door');
+      let out = false, clip = false;
+      for (let k = 0; k < 600; k++) {
+        if (k === 25) B.input = { dx: dir, dy: Math.random() < 0.5 ? 1 : -1 };
+        if (k === 40) B.input = { dx: 0, dy: 0 };
+        Srv.update(0.05);
+        if (Srv.phase !== 'playing') break;
+        if (cat.x < room.halves[1].x0 || cat.x > room.halves[1].x1 + 1) out = true;
+        if (walls.some(s => cat.x > s.x + 0.05 && cat.x < s.x + s.w - 0.05 && cat.y > s.y + 0.05 && cat.y < s.y + s.h - 0.05)) clip = true;
+      }
+      trials++; if (out) crossed++; if (clip) inWall++;
+    }
+    ok(crossed === 0 && inWall === 0, 'a cat chasing B through the open middle door stays in its room (' + crossed + ' of ' + trials + ' left it, ' + inWall + ' walked into the wall)');
+    // a Runner who loses their connection: in Part 1 both are needed, Part 2 plays like Classic
+    Srv.startTwo([...Srv.players.values()]);
+    let g = Srv.game;
+    const lostB = () => Srv.players.get(g.runners[1].id);
+    lostB().connected = false;
+    const t0 = Date.now();
+    Srv.checkDrops(t0); Srv.checkDrops(t0 + 61000);
+    ok(Srv.phase === 'ended', 'Part 1: a Runner lost for 60 s calls the round off');
+    lostB().connected = true;
+    Srv.startTwo([...Srv.players.values()]);
+    g = Srv.game;
+    g.unlocked = true;
+    const ex = Srv.R.exit;
+    g.runners.forEach(r => { r.x = ex.x + ex.w / 2; r.y = ex.y + ex.h / 2; });
+    Srv.update(0.05);
+    ok(g.part === 2, 'both Runners on the open exit: Part 2 starts');
+    lostB().connected = false;
+    Srv.checkDrops(t0); Srv.checkDrops(t0 + 61000);
+    ok(Srv.phase === 'playing' && g.runners[1].out && !g.runners[0].out, 'Part 2: a lost Runner without the croissant slips out and the other one carries on');
+    lostB().connected = true;
+  }
 
   console.log('\n--- random room picker ---');
   const seen = new Set();
@@ -575,6 +820,16 @@ function unitTests() {
   for (let x = 1.3; x < 15; x += 0.5) for (let y = 1.3; y < 9; y += 0.5) if (!RULES.interactTarget(room, x, y)) far++;
   ok(far > 50, 'most of the floor has nothing to interact with (' + far + ' spots)');
 
+  const TwoR = require('../rooms/two.js');
+  const tr = TwoR.buildTwoRoom('kitchen', 0, false);
+  const aSide = tr.halves[0].x0 > tr.middle ? tr.middle + 1.5 : tr.middle - 0.5;
+  const atDoor = RULES.interactTarget(tr, aSide, tr.door.y);
+  ok(atDoor && atDoor.k === 'mdoor', 'next to the middle door targets it');
+  ok(RULES.promptText(tr, atDoor, { kd: 0 }, 0).btn === 'USE' && RULES.promptText(tr, atDoor, { kd: -1 }, 0).done, 'the middle door prompt depends on holding the key');
+  ok(RULES.promptText(tr, atDoor, { dop: 1 }, 0).text === 'Middle door is open', 'an open middle door says so');
+  const atExit = RULES.interactTarget(tr, tr.keypad.x + (tr.exit.side === 'left' ? 1 : tr.exit.side === 'right' ? -1 : 0), tr.keypad.y + (tr.exit.side === 'top' ? 1 : tr.exit.side === 'bottom' ? -1 : 0));
+  ok(atExit && atExit.k === 'pad' && RULES.promptText(tr, atExit, { ke: 1 }, 1).text === 'Unlock the exit' && RULES.promptText(tr, atExit, { ke: -1 }, 1).done, 'in two rooms the exit opens with the key, not a code');
+
   console.log('\n--- scores ---');
   const Score = require('../scoring.js');
   const win = Score.scoreRound({ win: true, notes: 3, unlocked: true, cro: true, wrong: 0, badCodes: 0, timeLeft: 120, maxAlarm: 20 });
@@ -584,6 +839,8 @@ function unitTests() {
   const lost = Score.scoreRound({ win: false, notes: 2, unlocked: false, cro: true, wrong: 1, badCodes: 0, timeLeft: 0, maxAlarm: 100 });
   ok(lost.pts === 10 + 30 - 10 && lost.stars === 0, 'a lost round still scores what got done: ' + lost.pts);
   ok(Score.scoreRound({ win: false, notes: 0, wrong: 4, badCodes: 3, timeLeft: 0, maxAlarm: 100 }).pts === 0, 'a round never scores below 0');
+  const twoSc = Score.scoreRound({ win: false, keys: 2, mdoor: true, part1: true, wrong: 0, badCodes: 0, timeLeft: 0, maxAlarm: 50 });
+  ok(twoSc.pts === 30 + 15 + 30, 'two-room progress scores: keys, middle door, out of the two rooms (' + twoSc.pts + ')');
   const b = Score.makeBoard();
   Score.addRound(b, { round: 1, room: 'K', layout: 'A', win: true, time: 200, ...win });
   Score.addRound(b, { round: 2, room: 'K', layout: 'B', win: true, time: 150, ...sloppy });
@@ -607,11 +864,18 @@ function unitTests() {
   for (const f of ['room.js', 'rules.js', 'render.js', 'sound.js']) ok(html.includes('<script src="' + f + '">'), 'the page loads ' + f);
   const D = require('../public/render.js');
   ok(['drawShared', 'drawMap', 'drawLookout', 'drawReplay'].every(k => typeof D[k] === 'function'), 'the renderer has every view');
+  D.setRoom(Object.assign({}, Rooms.getRoom('kitchen', 0), { W: 23 }));
+  ok(typeof D.size === 'function' && D.size().W === 23 * D.T && D.W === 23 * D.T, 'the renderer follows the room width');
+  D.setRoom(Rooms.getRoom('kitchen', 0));
+  ok(D.size().W === 16 * D.T && D.W === 16 * D.T, 'and goes back for a Classic room');
   const SFX = require('../public/sound.js');
   ok(!SFX.isOn(), 'sound is off by default');
   let quiet = true;
   try { SFX.names.forEach(n => SFX.play(n)); } catch (e) { quiet = false; }
   ok(quiet && ['note', 'found', 'wrong', 'badcode', 'unlock', 'out', 'spotted', 'lost', 'pounce'].every(n => SFX.names.includes(n)), 'every game event has a sound (and muted sounds do nothing)');
+  ok(!SFX.names.includes('meow') && !SFX.meowSamples, 'no cat meows (removed: the synthesized meow did not sound like a cat)');
+  const rsrc = fs.readFileSync(__dirname + '/../public/render.js', 'utf8');
+  ok(!rsrc.includes('0.992'), 'the darkness outside the light is fully opaque');
 
   console.log('\n--- door code generator ---');
   let badDoor = 0;
@@ -633,8 +897,11 @@ function unitTests() {
     console.log(fails ? '\n' + fails + ' FAILED' : '\nALL PASSED');
     process.exit(fails ? 1 : 0);
   }
+  // ONLY=twoRoomFlow node test/sim.js   runs just the named scenario(s) (comma-separated function names)
+  const onlyNames = process.env.ONLY ? process.env.ONLY.split(',') : null;
   const run = async (label, env) => {
     port++;
+    if (onlyNames && !onlyNames.includes(typeof label === 'function' ? label.name : String(label))) return;
     URL = 'ws://localhost:' + port + '/ws';
     const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', ...env } });
     // wait until the server says it is listening (or give up after 10 s)
@@ -646,11 +913,16 @@ function unitTests() {
       srv.on('exit', code => { clearTimeout(t); rej(new Error('server exited (' + code + '):\n' + log)); });
     });
     ok(!log.includes('ROOM PROBLEM'), 'the server starts without room problems');
+    let errs = '';
+    srv.stderr.on('data', d => { errs += d; });
     try {
       if (label === 'flow') await doorFlow();
       else if (typeof label === 'function') await label();
       else await scenario(label);
-    } finally { srv.removeAllListeners('exit'); srv.kill(); }
+    } finally {
+      srv.removeAllListeners('exit'); srv.kill();
+      if (errs.trim()) { console.log('SERVER ERROR OUTPUT:\n' + errs); fails++; }
+    }
   };
   try {
     for (const n of [1, 2, 3, 4, 5, 6, 9, 11, 15]) await run(n, {});
@@ -660,6 +932,9 @@ function unitTests() {
     await run(() => clueLeaves(3), {});
     await run(() => clueLeaves(6), {});
     await run(catFlow, { CCH_CAT: '1', CCH_ROOM: 'kitchen:0' });
+    await run(twoRoomFallback, {});
+    await run(twoRoomRules, {});
+    await run(twoRoomFlow, {});
     // the whole door flow in every single layout of every room
     const only = quick ? Rooms.LIST.filter((_, i) => i % 5 === 0) : Rooms.LIST;
     for (const r of only) {
