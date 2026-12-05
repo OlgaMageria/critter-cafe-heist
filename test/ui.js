@@ -217,14 +217,21 @@ async function twoRooms(browser) {
     for (let i = 0; i < 3; i++) { await tp(R.notes[i].x, R.notes[i].y); ok((await run.page.$eval('#actBtn', b => b.textContent)) === 'READ', 'on note ' + (i + 1) + ' the action button says READ'); await run.page.keyboard.press('e'); await sleep(200); }
     await besides(R.solids.find(s => s.id === dbg.truth));
     await run.page.keyboard.press('e'); await sleep(300);
+    // what happened on the way to the exit: printed only if the round does not end (this step failed once in ~8 runs)
+    const diag = [];
+    diag.push('after croissant ' + JSON.stringify({ cro: run.last.cro, car: run.last.car, me: me(), truth: dbg.truth, al: run.last.al, gm: run.last.gm, op: run.last.op }));
     const nearPad = { left: [1, 0], right: [-1, 0], top: [0, 1], bottom: [0, -1] }[R.exit.side];
     await tp(R.keypad.x + nearPad[0], R.keypad.y + nearPad[1]);
     await run.page.keyboard.press('e'); await sleep(300);
     ok(await run.page.isVisible('#keypad'), 'E next to the door opens the keypad');
     for (const ch of dbg.code) await run.page.keyboard.press(ch);
     await run.page.keyboard.press('Enter'); await sleep(300);
+    diag.push('after code ' + JSON.stringify({ ul: run.last.ul, nt: run.last.nt, keypad: await run.page.isVisible('#keypad'), al: run.last.al }));
     await tp(R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2); await sleep(1500);
-    ok(await host.page.isVisible('#endOverlay'), 'the end screen shows');
+    diag.push('after exit ' + JSON.stringify({ me: me(), exit: R.exit, al: run.last.al, cro: run.last.cro, ul: run.last.ul }));
+    const ended = await host.page.isVisible('#endOverlay');
+    if (!ended) console.log('DIAG (the round did not end):\n  ' + diag.join('\n  '));
+    ok(ended, 'the end screen shows');
     ok((await host.page.textContent('#endTitle')).includes('success'), 'the heist is a success');
     ok((await host.page.$$('#endStars i.on')).length >= 1, 'the end screen shows stars');
     ok((await host.page.textContent('#reveal')).includes(R.solids.find(s => s.id === dbg.truth).name.toLowerCase()), 'the end screen reveals the right container');
