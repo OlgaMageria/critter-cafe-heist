@@ -4,12 +4,14 @@
   else root.RULES = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
   // Everything within reach of (x, y): sticky notes, the door keypad, containers. The closest one wins.
-  // Returns { k: 'note', i, d } | { k: 'pad', d } | { k: 'cup', s, d } | null
+  // Returns { k: 'note', i, d } | { k: 'pad', d } | { k: 'mdoor', d } | { k: 'cup', s, d } | null
   function interactTarget(R, x, y) {
     const cands = [];
     R.notes.forEach((n, i) => { const d = Math.hypot(x - n.x, y - n.y); if (d <= R.noteRange) cands.push({ k: 'note', i, d }); });
     const kd = Math.hypot(x - R.keypad.x, y - R.keypad.y);
     if (kd <= R.keypadRange) cands.push({ k: 'pad', d: kd });
+    // two rooms: the middle door (opened with the key from the exit room)
+    if (R.door) { const md = Math.hypot(x - R.door.x, y - R.door.y); if (md <= R.keypadRange) cands.push({ k: 'mdoor', d: md }); }
     for (const s of R.solids) {
       if (s.kind !== 'cupboard') continue;
       const d = Math.hypot(x - (s.x + s.w / 2), y - (s.y + s.h / 2));
@@ -20,11 +22,21 @@
     return cands[0];
   }
 
-  // Short text for the "E: ..." prompt. st: the live state ({ nt, op, ul })
-  function promptText(R, t, st) {
+  // Short text for the "E: ..." prompt. st: the live state ({ nt, op, ul, kd, ke, dop }), me: my runner index
+  function promptText(R, t, st, me) {
     if (!t) return null;
     st = st || {};
     if (t.k === 'note') return (st.nt && st.nt[t.i]) ? { text: 'Note ' + (t.i + 1) + ' (read)', done: true, btn: 'READ' } : { text: 'Read note ' + (t.i + 1), btn: 'READ' };
+    if (t.k === 'mdoor') {
+      if (st.dop) return { text: 'Middle door is open', done: true, btn: 'USE' };
+      if (me != null && st.kd === me) return { text: 'Open the middle door', btn: 'USE' };
+      return { text: 'Middle door: locked, it needs a key', done: true, btn: 'USE' };
+    }
+    if (t.k === 'pad' && R.twoRoom) {
+      if (st.ul) return { text: 'Exit is unlocked', done: true, btn: 'USE' };
+      if (me != null && st.ke === me) return { text: 'Unlock the exit', btn: 'USE' };
+      return { text: 'Exit: locked, it needs the key', done: true, btn: 'USE' };
+    }
     if (t.k === 'pad') return st.ul ? { text: 'Door is unlocked', done: true, btn: 'CODE' } : { text: 'Use the keypad', btn: 'CODE' };
     const noun = R.noun || 'cupboard';
     if (st.op && st.op[t.s.id]) return { text: t.s.name + ' ' + noun + ' (checked)', done: true, btn: 'OPEN' };

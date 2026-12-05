@@ -132,6 +132,13 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
 @keyframes flash{0%{opacity:.75;background:#ff9b9b}100%{opacity:0}}
 
 /* a Runner lost their connection */
+.modes{display:flex;gap:10px;margin:4px 0 12px}
+.modes .btn{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:17px;padding:10px 8px;background:#fff}
+.modes .btn small{font-size:12px;font-weight:600;opacity:.75}
+.modes .btn.sel{background:var(--butter);box-shadow:0 0 0 3px #ff7aa8,0 4px 0 var(--ink)}
+.keyset{border-top:2px dashed rgba(90,62,54,.35);margin-top:10px;padding-top:6px}
+.keyset:first-of-type{border-top:0;margin-top:0;padding-top:0}
+.keyset h4{margin:0 0 2px;font-size:16px}
 .dropbox{background:#fff0d6;margin:0 0 14px}
 .dropbox .who{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .dropbox .who .btn{font-size:15px;padding:6px 12px}
@@ -195,9 +202,14 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     <div class="linkbox"><input id="linkInput" type="text" readonly><button id="copyBtn" class="btn ghost">Copy</button></div>
     <div class="roster" id="roster"></div>
     <div id="hostControls" class="hidden">
+      <div class="modes">
+        <button id="modeClassic" class="btn"><span>🥐 Classic</span><small>one room, 1+ Runners</small></button>
+        <button id="modeTwo" class="btn"><span>🚪🚪 Two rooms</span><small>2 Runners, 2 rooms, then the café</small></button>
+      </div>
       <button id="startBtn" class="btn primary" style="width:100%">Start the heist! 🥐</button>
       <p class="note" id="soloNote"></p>
     </div>
+    <p id="modeNote" class="note"></p>
     <p id="waitNote" class="note hidden">Waiting for the host to start the heist…</p>
     <div class="board hidden" id="boardBox">
       <h4>🏆 Team scoreboard</h4>
@@ -225,6 +237,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       <div class="loot" id="loot">🥐 Find the croissant</div>
     </div>
     <div class="hud2">
+      <span class="pill hidden" id="partPill"></span>
       <span class="pill" id="roomPill"></span>
       <span class="pill" id="notesPill"></span>
       <span class="pill" id="doorPill"></span>
@@ -309,7 +322,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   const TYPE_LABEL = { clue: '📜 Clue Keeper', map: '🗺️ Mapper', lookout: '🔭 Lookout' };
   const REACTS = ['👏', '😱', '😂', '🙀', '❤️', '🔥'];
   // what each game event looks like on the map (the sound has the same name)
-  const FX = { note: '📝', found: '🥐', wrong: '💥', badcode: '🚫', unlock: '🔓', out: '🚪', spotted: '‼️', lost: '❓', pounce: '💥' };
+  const FX = { note: '📝', found: '🥐', wrong: '💥', badcode: '🚫', unlock: '🔓', out: '🚪', spotted: '‼️', lost: '❓', pounce: '💥', key: '🔑', mdoor: '🚪', part2: '🎉' };
+  // Two-rooms events borrow the sound of the Classic event that feels the same
+  const EV_SOUND = { key: 'found', mdoor: 'unlock', part2: 'out' };
   const now = () => performance.now() / 1000;
   if ('ontouchstart' in window || navigator.maxTouchPoints > 0) document.body.classList.add('touch');
 
@@ -323,17 +338,19 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   let ws = null, joined = false, screen = 'join';
   let lobby = null, me = null, runnersInfo = [], myIdx = -1, ended = false, lastPn = -1, noun = 'cupboard';
   let S = null, V = null, panels = [];
+  let part = 0, twoMode = false; // Two rooms: part 1 (two rooms, keys) or 2 (the café); Classic: 0
   let fxList = [], endMsg = null, rp = null;
   let lastBeat = 0, lastSec = -1;
   const sharedCanvas = $('#shared');
   const sharedCtx = setupCanvas(sharedCanvas);
 
-  function setupCanvas(c) {
+  function setupCanvas(c, room) {
     // sharp on big and high-DPI screens now that the maps are drawn larger
     const k = Math.min(3, Math.max(2, window.devicePixelRatio || 1));
-    c.width = D.W * k; c.height = D.H * k;
+    const sz = room ? { W: room.W * D.T, H: room.H * D.T } : D.size();
+    if (c.width !== sz.W * k || c.height !== sz.H * k) { c.width = sz.W * k; c.height = sz.H * k; }
     const ctx = c.getContext('2d');
-    ctx.scale(k, k);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
     return ctx;
   }
   function show(name) {
@@ -435,6 +452,15 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     $('#hostControls').classList.toggle('hidden', !isHost);
     $('#waitNote').classList.toggle('hidden', isHost);
     const n = lobby.players.filter(p => p.connected).length;
+    // the mode for the next round: the host picks it, everybody sees it
+    const two = lobby.mode === 'two';
+    $('#modeClassic').classList.toggle('sel', !two);
+    $('#modeTwo').classList.toggle('sel', two);
+    $('#modeTwo').disabled = n < 3;
+    $('#modeTwo').title = n < 3 ? 'Two rooms needs at least 3 players' : '';
+    $('#modeNote').textContent = two
+      ? '🚪🚪 Mode: Two rooms. Two Runners, each in their own room, find two keys and help each other out. Then the café: find the 🥐 and crack the code.' + (n < 3 ? ' (Needs 3 players: with fewer the round is Classic.)' : '')
+      : '🥐 Mode: Classic. One room, find the croissant and crack the door code.';
     $('#soloNote').textContent = (n === 1 ? 'Solo test mode: you play the Runner and also see every specialist screen.' : n + ' players ready. Roles are handed out automatically.')
       + (n >= (lobby.max || 15) ? ' The crew is full (' + lobby.max + ' max).' : '');
   }
@@ -469,14 +495,21 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   }
   $('#resetBtn').onclick = () => { if (confirm('Reset the team scoreboard?')) send({ t: 'resetScores' }); };
   $('#startBtn').onclick = () => send({ t: 'start' });
+  $('#modeClassic').onclick = () => send({ t: 'mode', mode: 'classic' });
+  $('#modeTwo').onclick = () => send({ t: 'mode', mode: 'two' });
 
   // ----- game setup -----
   function clearInputs() { keys.clear(); lastDx = 0; lastDy = 0; }
   function setupGame(m) {
     if (m.room) D.setRoom(m.room);
+    setupCanvas(sharedCanvas); // the room size can change from round to round (Classic 16 x 10, Two rooms 23 x 10)
     noun = (m.room && m.room.noun) || 'cupboard';
     $('#roomPill').textContent = '📍 ' + ((m.room && m.room.title) || '') + (m.room && m.room.layoutName ? ' · ' + m.room.layoutName : '');
     me = m.role; runnersInfo = m.runners || []; ended = false; S = null; V = null; croAt = null; lastPn = -1;
+    part = m.part || 0; twoMode = m.mode === 'two';
+    const pp = $('#partPill');
+    pp.classList.toggle('hidden', !part);
+    pp.textContent = part === 1 ? '🚪🚪 Part 1 of 2: two rooms' : '🥐 Part 2 of 2: the café';
     fxList = []; endMsg = null; rp = null; lastSec = -1; dropKey = '';
     setDrama(0, 999, 0);
     myIdx = me.isRunner ? (me.runnerIndex == null ? 0 : me.runnerIndex) : -1;
@@ -489,22 +522,56 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     let badge;
     if (me.spectator) badge = '⏳ You\'re in! You play from the next round';
     else if (isRunner && adv.length) badge = ra + ' Runner + all specialist screens (solo test)';
+    else if (isRunner && part === 1) badge = ra + (myIdx === 0 ? ' You are Runner A: the exit room' : ' You are Runner B: the back room');
     else if (isRunner) badge = ra + (many ? ' You are Runner ' + (myIdx + 1) + ' of ' + runnersInfo.length + '!' : ' You are the Runner!');
     else badge = [...new Set(adv.map(a => a.type))].map(t => TYPE_LABEL[t]).join(' + ');
     $('#roleBadge').textContent = badge;
     $('#sharedTitle').textContent = isRunner ? '👀 Your flashlight view' : (many ? '👀 What the Runners see' : '👀 What the Runner sees');
-    $('#hint').textContent = isRunner
+    const R0 = D.getRoom();
+    const exitSide = part === 1 ? (R0.halves[0].x0 < R0.middle ? 'left' : 'right') : '';
+    const backSide = exitSide === 'left' ? 'right' : 'left';
+    const catTip = ' If the cat shows ❓ it is not sure yet: get out of its sight! If it chases you, run (you are faster) or hide in a 📦 box: only its touch raises the alarm.';
+    $('#hint').textContent = isRunner && part === 1 && myIdx === 0
+      ? 'You are in the room with the EXIT (' + exitSide + '). Find the 🔑 key to the middle door: it is in ONE of the 4 ' + noun + 's here, and the Clue Keeper knows which. Then open the middle door (Space / E next to it) so your teammate can come through. You can never go through it yourself. Your teammate brings the exit key: then you both get out.'
+        + ' Move: WASD or arrow keys. A wrong ' + noun + ' is noisy!' + catTip
+      : isRunner && part === 1
+      ? 'You are in the back room (' + backSide + ', no exit). Find the 🔑 exit key: it is in ONE of the 4 ' + noun + 's here, and the Clue Keeper knows which. When your teammate opens the middle door, come through and unlock the exit (Space / E next to it). Then you both get out.'
+        + ' Move: WASD or arrow keys. A wrong ' + noun + ' is noisy!' + catTip
+      : isRunner
       ? 'Move: WASD or arrow keys. Space or E: open a ' + noun + ', read a 📝 sticky note, or use the 🔢 keypad by the door. A wrong ' + noun + ' is noisy and puts the cat on alert! Hide in 📦 boxes when it looks your way.'
         + ' If the cat shows ❓ it is not sure yet: get out of its sight! If it chases you, run (you are faster) or hide in a box: only its touch raises the alarm.'
         + (many ? ' Your teammates are Runners too: only the one carrying the 🥐 has to get out.' : '')
       : me.spectator ? 'You joined while a round was running, so you watch this one. You are on the crew list and get a role as soon as the host starts the next round.'
-      : 'This is what the ' + (many ? 'Runners see' : 'Runner sees') + '. Only the ' + (many ? 'Runners' : 'Runner') + ' can move, so guide them over Meet! 🎧';
+      : 'This is what the ' + (many ? 'Runners see' : 'Runner sees') + '. Only the ' + (many ? 'Runners' : 'Runner') + ' can move, so guide them over Meet! 🎧'
+        + (part === 1 ? ' Part 1: Runner A (exit room, ' + exitSide + ') needs the middle-door key, Runner B (back room, ' + backSide + ') needs the exit key. B comes through the middle door and unlocks the exit, then both get out.' : '');
 
     // specialist panels
     const pbox = $('#panels'); pbox.innerHTML = ''; panels = [];
     adv.forEach(a => {
       const card = document.createElement('div');
-      if (a.type === 'clue') {
+      if (a.type === 'clue' && a.keySets) {
+        // Part 1 of Two rooms: clues for the keys, one set per room
+        card.className = 'card clue';
+        const h = document.createElement('h3');
+        h.textContent = '📜 Clue Keeper' + (a.parts > 1 ? ` (set ${a.part + 1} of ${a.parts})` : '');
+        const big = document.createElement('span'); big.className = 'bigcro'; big.textContent = '🔑';
+        h.appendChild(big);
+        card.appendChild(h);
+        a.keySets.forEach(ks => {
+          const box = document.createElement('div'); box.className = 'keyset';
+          const kh = document.createElement('h4');
+          kh.textContent = ks.key === 'door' ? '🔑 Key to the middle door, in the exit room (' + exitSide + ')' : '🔑 Exit key, in the back room (' + backSide + ')';
+          const p = document.createElement('p'); p.className = 'sub';
+          p.textContent = 'It is hidden in ONE of the 4 ' + noun + 's of that room. These clues are all true (walls mean that room\'s own walls):';
+          const ul = document.createElement('ul');
+          ks.statements.forEach(s => { const li = document.createElement('li'); li.textContent = s; ul.appendChild(li); });
+          box.append(kh, p, ul);
+          card.appendChild(box);
+        });
+        const n = document.createElement('p'); n.className = 'note';
+        n.textContent = "Ask the Mapper which " + noun + " fits. Don't guess: a wrong " + noun + " is noisy!" + (a.parts > 1 ? ' Another Clue Keeper has the clues for the other room.' : '');
+        card.appendChild(n);
+      } else if (a.type === 'clue') {
         card.className = 'card clue';
         const h = document.createElement('h3');
         h.textContent = '📜 Clue Keeper' + (a.parts > 1 ? ` (clue set ${a.part + 1} of ${a.parts})` : '');
@@ -537,10 +604,13 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         const note = document.createElement('p'); note.className = 'note';
         if (a.type === 'map') {
           h.textContent = '🗺️ Mapper' + (a.parts > 1 ? ` (map set ${a.part + 1} of ${a.parts})` : '');
-          note.textContent = "You see the whole room, where the Runners are, the three 📝 sticky notes and the 🔢 door keypad. You don't know which " + noun + " is the right one." + (a.parts > 1 ? ' ❓ marks things another Mapper can name.' : '');
+          note.textContent = part === 1
+            ? "You see both rooms, the middle door and where the Runners are. You don't know which " + noun + "s hide the keys."
+            : "You see the whole room, where the Runners are, the three 📝 sticky notes and the 🔢 door keypad. You don't know which " + noun + " is the right one." + (a.parts > 1 ? ' ❓ marks things another Mapper can name.' : '');
         } else {
           h.textContent = '🔭 Lookout';
-          note.textContent = (a.showRoute ? 'Pink loop = the guard cat\'s patrol route, numbered, with how long it waits at each stop. ' : '')
+          note.textContent = (part === 1 ? 'Two rooms, two cats: each cat stays in its own room. ' : '')
+            + (a.showRoute ? 'Pink loop = the guard cat\'s patrol route, numbered, with how long it waits at each stop. ' : '')
             + (a.showLive ? 'Radar: the cat is a fuzzy 🐾 blip that refreshes every few seconds and then fades; the dotted circle is where it was last time. No view cone: it looks the way it walks and scans left and right when it stops. ' : '')
             + "You don't know where the Runners are. Warn them!";
         }
@@ -553,7 +623,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     $('#layout').classList.toggle('solo', solo);
     renderTeam(m.team);
     refreshRunnerUI();
-    updateHud({ tl: m.timeLimit, al: 0, cro: 0, ul: 0, nt: [null, null, null] });
+    updateHud({ tl: m.tl != null ? m.tl : m.timeLimit, al: m.al || 0, cro: 0, ul: 0, nt: [null, null, null], part, kd: -1, ke: -1, dop: 0 });
     renderBoard();
     renderDrop();
     show('game');
@@ -569,7 +639,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     (team || []).forEach(t => {
       const c = chipHTML({ avatar: t.avatar, name: t.name }, t.isRunner ? 'runner' : '');
       const hold = document.createElement('span'); hold.className = 'hold';
-      hold.textContent = t.isRunner ? 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '') : holdText(t);
+      hold.textContent = t.isRunner ? (part === 1 ? (t.runnerIndex === 0 ? 'Runner A · exit room' : 'Runner B · back room') : 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '')) : holdText(t);
       c.appendChild(hold);
       if (t.isRunner) runnerChips[t.runnerIndex] = c;
       tb.appendChild(c);
@@ -627,7 +697,8 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   function holdText(t) {
     if (!t.holds || !t.holds.length) return t.types.map(x => TYPE_LABEL[x]).join(' + ') || 'Spectator';
     return t.holds.map(h => {
-      if (h.type === 'clue') return '📜 clues' + (h.parts > 1 ? ' ' + (h.part + 1) + '/' + h.parts : '') + ' · 🔢 ' + h.syms.join('');
+      if (h.type === 'clue' && h.rooms) return '📜 key clues: ' + h.rooms.map(r => (r === 'exit' ? 'exit room' : 'back room')).join(' + ');
+      if (h.type === 'clue') return '📜 clues' + (h.parts > 1 ? ' ' + (h.part + 1) + '/' + h.parts : '') + (h.syms.length ? ' · 🔢 ' + h.syms.join('') : '');
       if (h.type === 'map') return '🗺️ map';
       return '🔭 ' + [h.route ? 'route' : '', h.radar ? 'radar' : ''].filter(Boolean).join(' + ');
     }).join(' · ');
@@ -661,8 +732,18 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     f.style.width = a + '%';
     f.style.background = 'hsl(' + Math.round(130 - a * 1.3) + ',75%,58%)';
     const l = $('#loot');
-    l.classList.toggle('got', !!s.cro);
-    l.textContent = s.cro ? (s.ul ? '🥐✨ GOT IT! Run to the EXIT 🚪' : '🥐✨ GOT IT! Now crack the door code 🔢') : '🥐 Find the golden croissant';
+    if (s.part === 1) {
+      // Part 1 of Two rooms: the two keys instead of the croissant, no notes and no keypad
+      l.classList.toggle('got', !!s.ul);
+      const door = s.dop ? '🚪 Middle door open' : s.kd >= 0 ? '🔑 Middle-door key found' : '🔑 Find the middle-door key';
+      const exit = s.ul ? '🔓 Exit open' : s.ke >= 0 ? '🔑 Exit key found' : '🔑 Find the exit key';
+      l.textContent = s.ul ? '🔓 Exit open: both of you, get out!' : door + ' · ' + exit;
+    } else {
+      l.classList.toggle('got', !!s.cro);
+      l.textContent = s.cro ? (s.ul ? '🥐✨ GOT IT! Run to the EXIT 🚪' : '🥐✨ GOT IT! Now crack the door code 🔢') : '🥐 Find the golden croissant';
+    }
+    $('#notesPill').classList.toggle('hidden', s.part === 1);
+    $('#doorPill').classList.toggle('hidden', s.part === 1);
     const nt = s.nt || [null, null, null];
     $('#notesPill').textContent = '📝 Notes: ' + [0, 1, 2].map(i => nt[i] || '❓').join(' ');
     const dp = $('#doorPill');
@@ -697,9 +778,11 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     if (ended) return;
     if (m.cro && croAt === null) { croAt = performance.now(); }
     S = m;
+    const cats = m.cats || [{ x: m.gx, y: m.gy, pn: m.pn, px: m.px, py: m.py }];
     if (!V) {
       V = {
         gx: m.gx, gy: m.gy, ping: null, pingPrev: null,
+        cats: cats.map(c => ({ x: c.x, y: c.y, ping: null, pingPrev: null, pn: -1 })),
         rs: m.rs.map((r, i) => ({
           x: r.x, y: r.y, idx: i, out: !!r.o,
           avatar: (runnersInfo[i] && runnersInfo[i].avatar) || '🐭',
@@ -712,10 +795,18 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       V.pingPrev = V.ping;
       V.ping = { x: m.px, y: m.py, t0: performance.now() / 1000 };
     }
+    // every cat has its own radar blip
+    cats.forEach((c, i) => {
+      const vc = V.cats[i]; if (!vc) return;
+      if (c.pn !== vc.pn) { vc.pn = c.pn; vc.pingPrev = vc.ping; vc.ping = { x: c.px, y: c.py, t0: performance.now() / 1000 }; }
+    });
     m.rs.forEach((r, i) => { if (V.rs[i]) V.rs[i].out = !!r.o; });
     V.fx = fxList;
     updateHud(m);
-    setDrama(m.al, m.tl, m.gm);
+    // the HUD shows the most dramatic cat: chasing, then sitting, then hearing a noise, then searching
+    const moods = cats.map(c => c.m);
+    const gmAll = [1, 5, 2, 3].find(k => moods.includes(k)) || m.gm;
+    setDrama(m.al, m.tl, gmAll);
     // heartbeat when the alarm is nearly full, a tick for the last ten seconds
     const t = now();
     if (m.al >= 70 && t - lastBeat > (m.al >= 90 ? 0.55 : 0.85)) { lastBeat = t; SFX.play('heart'); }
@@ -733,7 +824,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   // ----- game events: a sound, a little animation where it happened, a shake for the loud ones -----
   function bump(sel) { const el = $(sel); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
   function onEv(m) {
-    SFX.play(m.k);
+    SFX.play(EV_SOUND[m.k] || m.k);
     fxList = fxList.filter(f => now() - f.t0 < 2);
     fxList.push({ x: m.x, y: m.y, e: FX[m.k] || '✨', t0: now(), big: m.k === 'pounce' || m.k === 'wrong', cat: m.k === 'spotted' || m.k === 'lost' });
     if (V) V.fx = fxList;
@@ -806,9 +897,16 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     const rv = m.reveal || {};
     const box = $('#reveal'); box.innerHTML = '';
     const line = (txt) => { const d = document.createElement('div'); d.textContent = txt; box.appendChild(d); return d; };
+    if (rv.keys) {
+      const kn = rv.keys.noun || 'cupboard';
+      line('🔑 The middle-door key was in the ' + rv.keys.door.toLowerCase() + ' ' + kn + ', the exit key in the ' + rv.keys.exit.toLowerCase() + ' ' + kn + '.');
+      const ul = document.createElement('ul');
+      [['Middle-door key', rv.keys.doorClues], ['Exit key', rv.keys.exitClues]].forEach(([what, cl]) => (cl || []).forEach(c => { const li = document.createElement('li'); li.textContent = what + ': ' + c; ul.appendChild(li); }));
+      if (ul.children.length) line('📜 The key clues were:').appendChild(ul);
+    }
     if (rv.truthName) line('🥐 It was in the ' + rv.truthName.toLowerCase() + ' ' + (rv.noun || 'cupboard') + '.');
     if (rv.code) line('🔢 Door code ' + rv.code.split('').join(' ') + '  (' + (rv.noteSyms || []).join(' ') + ')');
-    if (rv.clues && rv.clues.length) {
+    if (rv.truthName && rv.clues && rv.clues.length) {
       const ul = document.createElement('ul');
       rv.clues.forEach(c => { const li = document.createElement('li'); li.textContent = c; ul.appendChild(li); });
       line('📜 The clues were:').appendChild(ul);
@@ -826,7 +924,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     tot.innerHTML = '<span>Round total</span><span></span>'; tot.lastChild.textContent = '+' + sc.pts;
     pb.appendChild(tot);
     if (m.board) tallyHTML($('#endTally'), m.board);
-    // replay starts right away at 4x
+    // replay starts right away at 4x (drawReplayFrame sizes the canvas for the room it shows)
     rp = m.replay && m.replay.frames && m.replay.frames.length ? { data: m.replay, rv, t: 0, playing: true, speed: 4 } : null;
     $('#replayCv').parentElement.classList.toggle('hidden', !rp);
     $('#rpSpeed').textContent = '4×'; $('#rpPlay').textContent = '⏸';
@@ -849,6 +947,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       rp.t += dt * rp.speed;
       if (rp.t >= dur) { rp.t = dur; rp.playing = false; $('#rpPlay').textContent = '▶'; }
     }
+    // a Two-rooms replay switches maps when Part 2 starts: size the canvas for the map being shown
+    const room = D.replayRoom(rp.data, rp.t);
+    if (room !== rp.room) { rp.room = room; setupCanvas($('#replayCv'), room); }
     D.drawReplay(rpCtx, rp.data, rp.rv, rp.t);
     if (document.activeElement !== $('#rpSeek')) $('#rpSeek').value = dur ? Math.round(rp.t / dur * 1000) : 0;
     $('#rpTime').textContent = fmt(rp.t) + ' / ' + fmt(dur);
@@ -970,6 +1071,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
           v.x += (r.x - v.x) * k; v.y += (r.y - v.y) * k;
         });
         V.gx += (S.gx - V.gx) * k; V.gy += (S.gy - V.gy) * k;
+        (S.cats || []).forEach((c, i) => { const vc = V.cats[i]; if (vc) { vc.x += (c.x - vc.x) * k; vc.y += (c.y - vc.y) * k; } });
         V.t = t / 1000;
         V.pop = croAt === null ? null : (t - croAt) / 1000;
       }
@@ -979,7 +1081,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       // "E: open the red cupboard": what Space / E would do right now (decided by the same rules as the server)
       let btn = 'OPEN';
       if (canPlay() && S && V && S.rs[myIdx] && V.rs[myIdx]) {
-        const pr = RULES.promptText(D.getRoom(), RULES.interactTarget(D.getRoom(), S.rs[myIdx].x, S.rs[myIdx].y), S);
+        const pr = RULES.promptText(D.getRoom(), RULES.interactTarget(D.getRoom(), S.rs[myIdx].x, S.rs[myIdx].y), S, myIdx);
         if (pr) {
           opts.prompt = { x: V.rs[myIdx].x, y: V.rs[myIdx].y, text: pr.text, done: pr.done, key: document.body.classList.contains('touch') ? '👆' : 'E' };
           btn = pr.btn;

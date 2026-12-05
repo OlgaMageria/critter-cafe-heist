@@ -5,14 +5,18 @@
 //   each sticky note read +5, door unlocked +20, croissant found +30,
 //   the croissant got out +100, plus a time bonus (1 point per 2 seconds left) and a stealth bonus (calm alarm).
 //   Every wrong container -10, every wrong door code -5. A round never scores below 0.
+//   Two rooms adds: each key found +15, middle door opened +15, both Runners out of the two rooms +30.
 // A won round also gets 1 to 3 stars.
 
-const POINTS = { note: 5, unlock: 20, croissant: 30, escape: 100, wrong: -10, badCode: -5 };
+const POINTS = { note: 5, unlock: 20, croissant: 30, escape: 100, wrong: -10, badCode: -5, key: 15, mdoor: 15, part1: 30 };
 
-// st: { win, notes, unlocked, cro, wrong, badCodes, timeLeft, maxAlarm }
+// st: { win, notes, unlocked, cro, wrong, badCodes, timeLeft, maxAlarm } (+ keys, mdoor, part1 in Two rooms)
 function scoreRound(st) {
   const parts = [];
   const add = (label, pts) => { if (pts) parts.push({ label, pts }); };
+  if (st.keys) add(`🔑 ${st.keys} key${st.keys > 1 ? 's' : ''} found`, POINTS.key * st.keys);
+  if (st.mdoor) add('🚪 Middle door opened', POINTS.mdoor);
+  if (st.part1) add('🏃 Out of the two rooms', POINTS.part1);
   if (st.notes) add(`📝 ${st.notes} note${st.notes > 1 ? 's' : ''} read`, POINTS.note * st.notes);
   if (st.unlocked) add('🔓 Door unlocked', POINTS.unlock);
   if (st.cro) add('🥐 Croissant found', POINTS.croissant);

@@ -27,7 +27,7 @@ Keep `npm start` running, open a second terminal, and use ONE of these:
 - **VS Code**: Ports tab, forward port 3000, set visibility to Public.
 
 Paste the link into the Meet chat. Everyone opens it, picks a name and an animal, and the first person in
-(the 👑 host) clicks **Start the heist!**.
+(the 👑 host) picks a mode (**🥐 Classic** or **🚪🚪 Two rooms**, see below) and clicks **Start the heist!**.
 
 - Up to **15 players**. Number 16 sees "Lobby full" and can try again when someone leaves.
 - Late? Open the link anyway. If a round is running you watch it (⏳ in the crew list) and get a role as soon as the host starts the next round.
@@ -63,6 +63,22 @@ Clues can also say "NOT on the north wall" etc. A start-up check validates every
 4. The cat sees a Runner if they stand in its (invisible to the Lookout) view cone with a clear line of sight. It only senses you all around when you're right next to it (0.4 tiles), so you can sneak behind it. Hide inside a 📦 box and it can't see you at all.
 5. When the cat first spots someone it shows ❓ for half a second: duck away and nothing happens. After that it shows ❗ and **chases** that Runner. Being chased costs nothing: the cat (3.0 tiles/s) is slower than a Runner (3.8), and it gives up after 1.5 s without seeing you (hiding in a 📦 box counts) or after 8 s. Only a **touch** raises the alarm (+34 with one Runner). Then the cat sits down for 3 s to wash its paws, walks back to its route and ignores everyone for 2 s.
 6. The alarm only goes up from touches, wrong containers and wrong codes. It cools down slowly (2% per second) while the cat is calm, but not while it chases someone or washes its paws. Alarm at 100%, or the timer running out, and you lose.
+7. Outside a Runner's flashlight the room is completely dark.
+
+### Two-rooms mode
+
+Picked by the host in the waiting room (needs 3+ players; with fewer the round is Classic). Exactly **2 Runners**, one timer of **5:00** for the whole round.
+
+**Part 1: two rooms.** The map is a bit wider and split in half by a wall with a **middle door**. Each room has its own cat (view 3.6 tiles, +30 alarm per touch), 4 containers and a hiding box or two.
+
+- **Runner A** starts in the room with the exit. The **key to the middle door** is in one of their 4 containers. With it, Runner A opens the middle door (Space / E next to it). Runner A can never walk through that door.
+- **Runner B** starts in the back room (no exit). The **exit key** is in one of their 4 containers. Once the middle door is open, B comes through and unlocks the exit with it (Space / E next to the exit).
+- Part 1 is done when **both** Runners have gone out. The cats stay in their own rooms, but once B is in the exit room, that room's cat can chase B too.
+- The Clue Keepers hold clues for both keys (with 2 Clue Keepers each takes one room); clues about walls mean that room's own walls. The Mapper sees both rooms, the Lookout both cats.
+
+**Part 2: the café.** Both Runners appear in a random Classic room (from another theme) and it plays exactly like Classic with 2 Runners: croissant, sticky notes, door code. The timer and the alarm carry on from Part 1, and the round gets one score (keys +15 each, middle door +15, out of the two rooms +30, plus the usual points) and one replay of both parts.
+
+The two-room maps live in each theme file under `twoLayouts` (2 per theme, randomly mirrored, so the exit room can be on either side). `rooms/two.js` builds and checks them.
 
 ### More Runners
 
@@ -105,13 +121,14 @@ WASD or arrow keys to move. Space or E opens a cupboard, reads a sticky note, or
 - `clues.js` clue generator (always gives 2 or 3 clues that point to exactly one cupboard)
 - `door.js` door-code generator (symbols, decoder card, 3-digit code)
 - `public/room.js` shared timings and defaults
+- `rooms/two.js` Two-rooms mode: builds, mirrors and checks the two-room maps
 - `rooms/index.js` room builder, validator and random picker; `rooms/kitchen.js`, `office.js`, `storeroom.js` hold the ASCII layouts (legend at the top of index.js). Add a new room by adding a file and listing it in index.js
 - `public/rules.js` what Space / E does, shared by the server and the browser
 - `public/render.js` all the cartoon drawing, including the replay
 - `public/sound.js` the synthesized sound effects
 - `public/index.html` the page players see
 - `test/sim.js` automated multiplayer test, incl. a full door-code run with 2 runners in every layout
-- `test/ui.js` browser test with 3 real (headless) browser tabs
+- `test/ui.js` browser test with 3 real (headless) browser tabs, Classic and Two rooms
 - `.github/workflows/test.yml` runs all of it on GitHub for every push
 
 ## Testing
