@@ -81,6 +81,8 @@ Picked by the host in the waiting room (needs **5+ players**: 2 Runners, a Clue 
 
 **Part 2: the café.** Both Runners appear in a random Classic room (from another theme) and it plays exactly like Classic with 2 Runners: croissant, sticky notes, door code. Both Mappers now see the whole café. The timer and the alarm carry on from Part 1, and the round gets one score (keys +15 each, middle door +15, out of the two rooms +30, plus the usual points) and one replay of both parts.
 
+**Part 3: the Snake Pit** (only when the café is won). The team score is already in; now it's **every critter for themselves**. Every player of the round (not someone who joined during it) gets a critter in a fully lit 20 x 12 pit with one big snake and no cats. Walk over **3 🍪 crumbs**, then dive into one of the **4 mouse holes** (one in each wall; they glow once you have 3 crumbs). The snake hunts the nearest critter, eats crumbs too and grows one segment per crumb (and gets a little faster, but never as fast as you). Touch it and you're **left behind**. 90 seconds; whoever is still inside then is left behind too, and so is a player who loses their connection for more than 10 seconds. Escaping shows "🎉 You escaped! 2nd of 7", then you watch the others. The end screen lists the escape order (🥇🥈🥉…) and who was left behind, and the scoreboard keeps a **🐍 Snake escapes** tally per player (escapes / Part 3s played) until the host resets the scores. All the numbers live in `public/room.js` under `snake`.
+
 The two-room maps live in each theme file under `twoLayouts` (2 per theme, randomly mirrored, so the exit room can be on either side). `rooms/two.js` builds and checks them.
 
 ### More Runners
@@ -117,7 +119,8 @@ WASD or arrow keys to move. Space or E opens a cupboard, reads a sticky note, or
 
 ## Files
 
-- `server.js` game server (lobby, roles, movement, guard cat, alarm, events, replay recording, hand-over)
+- `server.js` game server (lobby, roles, movement, guard cat, alarm, events, replay recording, hand-over, the Snake Pit)
+- `snake.js` the Snake Pit (Two rooms, Part 3): arena, crumbs, the snake's steering, growth and catches
 - `scoring.js` round points, stars and the team scoreboard
 - `clues.js` clue generator (always gives 2 or 3 clues that point to exactly one cupboard)
 - `door.js` door-code generator (symbols, decoder card, 3-digit code)

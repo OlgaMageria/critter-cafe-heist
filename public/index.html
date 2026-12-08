@@ -93,6 +93,13 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;border:3px solid 
 .intro .igo{margin-top:22px;font-size:34px;font-weight:700;color:#a8e6cf}
 @keyframes introIn{from{opacity:0;filter:blur(10px);transform:scale(.92)}to{opacity:1;filter:none;transform:none}}
 @media (max-width:560px){.intro .iname{font-size:19px}.intro .irole{font-size:16px}.intro h2{font-size:24px}}
+.pitrows{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:15px}
+.pitrows b{margin-right:4px}
+.pitbanner{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);z-index:35;padding:22px 34px;border-radius:24px;
+  border:4px solid var(--ink);background:#fffdf8;box-shadow:0 8px 0 rgba(74,51,40,.3);font-size:34px;font-weight:700;text-align:center;
+  animation:introIn .45s ease-out}
+.pitbanner.safe{background:#d9fbe9}
+.pitbanner.caught{background:#ffe0e6}
 .overlay{position:fixed;inset:0;background:rgba(74,51,40,.45);display:flex;align-items:center;justify-content:center;z-index:30;padding:16px}
 .overlay .card{max-width:480px;text-align:center}
 .overlay h2{font-size:34px;margin:0 0 6px}
@@ -232,6 +239,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       <h4>🏆 Team scoreboard</h4>
       <div class="tally" id="boardTally"></div>
       <ul class="history" id="boardHistory"></ul>
+      <div class="hidden" id="boardSnake"><h4 style="margin-top:10px">🐍 Snake escapes</h4><div class="tally" id="boardSnakeList"></div></div>
       <button id="resetBtn" class="btn ghost hidden" style="font-size:14px;padding:4px 12px;margin-top:8px">Reset scores</button>
     </div>
     <ul class="rules">
@@ -240,6 +248,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       <li>🗺️ <b>Mapper</b> sees the whole room and where the Runners are. Nobody but the Runners sees the cat, and only when it walks into their flashlight. In Two rooms each room has its own Mapper.</li>
       <li>🙀 The guard cat patrols the room. If it spots a Runner it chases them, and only its touch raises the alarm. Hide in a 📦 box! Noise (a wrong container or code) makes it come and look.</li>
       <li>🚪 The exit has a 🔢 keypad lock. Three sticky notes 📝 hide the code as symbols: the Runner reads them, the Clue Keeper decodes them.</li>
+      <li>🐍 <b>Two rooms, Part 3</b>: win the café and everyone becomes a critter in the <b>Snake Pit</b>. Every critter for themselves: grab 3 🍪 crumbs, then dive into a mouse hole before the snake gets you. Your escapes add up on the scoreboard.</li>
       <li>🎲 Every round is a <b>random room</b> (the Kitchen, the Back Office or the Storeroom) with a <b>random layout</b>, so nobody can learn the map by heart.</li>
       <li>Talk on Meet! Get the croissant, crack the code, and get the Runner carrying the 🥐 out before the alarm fills up. The cat shows ❓ when it's unsure: duck away fast! If it chases you, run or hide: only its touch raises the alarm. Roles rotate every round.</li>
     </ul>
@@ -270,6 +279,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         <h3 id="sharedTitle">👀 What the Runner sees</h3>
         <canvas id="shared"></canvas>
         <p class="note" id="hint"></p>
+        <div class="pitrows hidden" id="pitRows"></div>
       </div>
       <div class="panels" id="panels"></div>
     </div>
@@ -279,6 +289,8 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
 
 <div id="toast"></div>
 <div id="conn" class="hidden">Reconnecting…</div>
+
+<div id="pitBanner" class="pitbanner hidden" aria-live="assertive"></div>
 
 <div id="introOverlay" class="intro hidden" aria-live="polite">
   <div class="ibox">
@@ -309,8 +321,10 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         <div class="reveal" id="reveal"></div>
         <h4>This round</h4>
         <div class="points" id="points"></div>
+        <div class="hidden" id="snakeCard"><h4>🐍 Snake stage</h4><div id="snakeResult"></div></div>
         <h4>🏆 Team so far</h4>
         <div class="tally" id="endTally"></div>
+        <div class="hidden" id="endSnake"><h4>🐍 Snake escapes</h4><div class="tally" id="endSnakeList"></div></div>
       </div>
     </div>
     <div class="btns" id="endBtns"></div>
@@ -348,9 +362,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   const TYPE_LABEL = { clue: '📜 Clue Keeper', map: '🗺️ Mapper' };
   const REACTS = ['👏', '😱', '😂', '🙀', '❤️', '🔥'];
   // what each game event looks like on the map (the sound has the same name)
-  const FX = { note: '📝', found: '🥐', wrong: '💥', badcode: '🚫', unlock: '🔓', out: '🚪', spotted: '‼️', lost: '❓', pounce: '💥', key: '🔑', mdoor: '🚪', part2: '🎉' };
+  const FX = { note: '📝', found: '🥐', wrong: '💥', badcode: '🚫', unlock: '🔓', out: '🚪', spotted: '‼️', lost: '❓', pounce: '💥', key: '🔑', mdoor: '🚪', part2: '🎉', crumb: '🍪', safe: '🎉', caught: '🐍' };
   // Two-rooms events borrow the sound of the Classic event that feels the same
-  const EV_SOUND = { key: 'found', mdoor: 'unlock', part2: 'out' };
+  const EV_SOUND = { key: 'found', mdoor: 'unlock', part2: 'out', crumb: 'note', safe: 'out', caught: 'pounce' };
   const now = () => performance.now() / 1000;
   if ('ontouchstart' in window || navigator.maxTouchPoints > 0) document.body.classList.add('touch');
 
@@ -364,7 +378,8 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   let ws = null, joined = false, screen = 'join';
   let lobby = null, me = null, runnersInfo = [], myIdx = -1, ended = false, noun = 'cupboard';
   let S = null, V = null, panels = [];
-  let part = 0, twoMode = false; // Two rooms: part 1 (two rooms, keys) or 2 (the café); Classic: 0
+  let part = 0, twoMode = false; // Two rooms: part 1 (two rooms, keys), 2 (the café) or 3 (the Snake Pit); Classic: 0
+  let pit = false, pitKey = '', pitDone = '', bannerTimer = null; // Part 3
   let fxList = [], endMsg = null, rp = null;
   let lastBeat = 0, lastSec = -1;
   const sharedCanvas = $('#shared');
@@ -504,6 +519,13 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     items.forEach(t => { const s = document.createElement('span'); s.textContent = t; box.appendChild(s); });
   }
   const REASON = { alarm: '🚨 busted', time: '⏰ time', left: '🔌 called off' };
+  function snakeTally(box, wrap, b) {
+    const rows = Object.entries((b && b.snake) || {}).map(([id, e]) => Object.assign({ id }, e))
+      .sort((x, y) => (y.escapes - x.escapes) || (x.played - y.played) || x.name.localeCompare(y.name));
+    wrap.classList.toggle('hidden', !rows.length);
+    box.innerHTML = '';
+    rows.forEach(r => { const sp = document.createElement('span'); sp.textContent = r.avatar + ' ' + r.name + ' ' + r.escapes + '/' + r.played; box.appendChild(sp); });
+  }
   function renderBoard() {
     const b = lobby && lobby.board;
     $('#scorePill').textContent = '🏆 Team ' + (b ? b.total : 0) + ' pts' + (b && b.streak > 1 ? ' · 🔥' + b.streak : '');
@@ -519,9 +541,10 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       c.textContent = (h.win ? '✅ ' + '⭐'.repeat(h.stars) : REASON[h.reason] || '❌') + ' · +' + h.pts;
       li.append(a, c); ul.appendChild(li);
     });
+    snakeTally($('#boardSnakeList'), $('#boardSnake'), b);
     $('#resetBtn').classList.toggle('hidden', lobby.hostId !== lobby.you);
   }
-  $('#resetBtn').onclick = () => { if (confirm('Reset the team scoreboard?')) send({ t: 'resetScores' }); };
+  $('#resetBtn').onclick = () => { if (confirm('Reset the team scoreboard and the snake escapes?')) send({ t: 'resetScores' }); };
   $('#startBtn').onclick = () => send({ t: 'start' });
   $('#modeClassic').onclick = () => send({ t: 'mode', mode: 'classic' });
   $('#modeTwo').onclick = () => send({ t: 'mode', mode: 'two' });
@@ -537,7 +560,12 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     part = m.part || 0; twoMode = m.mode === 'two';
     const pp = $('#partPill');
     pp.classList.toggle('hidden', !part);
-    pp.textContent = part === 1 ? '🚪🚪 Part 1 of 2: two rooms' : '🥐 Part 2 of 2: the café';
+    pp.textContent = part === 1 ? '🚪🚪 Part 1 of 3: two rooms' : part === 2 ? '🥐 Part 2 of 3: the café' : '🐍 Part 3 of 3: the Snake Pit';
+    pit = part === 3; pitKey = ''; pitDone = '';
+    clearTimeout(bannerTimer); $('#pitBanner').classList.add('hidden');
+    $('#pitRows').classList.toggle('hidden', !pit);
+    $('#team').classList.toggle('hidden', pit);
+    $('.hud .alarm').classList.toggle('hidden', pit);
     fxList = []; endMsg = null; rp = null; lastSec = -1; dropKey = '';
     setDrama(0, 999, 0);
     myIdx = me.isRunner ? (me.runnerIndex == null ? 0 : me.runnerIndex) : -1;
@@ -550,16 +578,20 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     let badge;
     if (me.spectator) badge = '⏳ You\'re in! You play from the next round';
     else if (isRunner && adv.length) badge = ra + ' Runner + all specialist screens (solo test)';
+    else if (isRunner && pit) badge = ra + ' Every critter for themselves!';
     else if (isRunner && part === 1) badge = ra + (myIdx === 0 ? ' You are Runner A: the exit room' : ' You are Runner B: the back room');
     else if (isRunner) badge = ra + (many ? ' You are Runner ' + (myIdx + 1) + ' of ' + runnersInfo.length + '!' : ' You are the Runner!');
     else badge = [...new Set(adv.map(a => a.type))].map(t => TYPE_LABEL[t]).join(' + ');
     $('#roleBadge').textContent = badge;
-    $('#sharedTitle').textContent = isRunner ? '👀 Your flashlight view' : (many ? '👀 What the Runners see' : '👀 What the Runner sees');
+    $('#sharedTitle').textContent = pit ? '🐍 The Snake Pit' : isRunner ? '👀 Your flashlight view' : (many ? '👀 What the Runners see' : '👀 What the Runner sees');
     const R0 = D.getRoom();
     const exitSide = part === 1 ? (R0.halves[0].x0 < R0.middle ? 'left' : 'right') : '';
     const backSide = exitSide === 'left' ? 'right' : 'left';
     const catTip = ' If the cat shows ❓ it is not sure yet: get out of its sight! If it chases you, run (you are faster) or hide in a 📦 box: only its touch raises the alarm.';
-    $('#hint').textContent = isRunner && part === 1 && myIdx === 0
+    $('#hint').textContent = pit
+      ? (isRunner ? '🐍 Every critter for themselves! Walk over 3 🍪 crumbs, then dive into any mouse hole in the walls. Don\'t touch the snake: it hunts the nearest critter and grows with every crumb it eats.'
+        : 'You joined during this round, so you watch the Snake Pit. You play from the next round.')
+      : isRunner && part === 1 && myIdx === 0
       ? 'You are in the room with the EXIT (' + exitSide + '). Find the 🔑 key to the middle door: it is in ONE of the 4 ' + noun + 's here, and the Clue Keeper knows which. Then open the middle door (Space / E next to it) so your teammate can come through. You can never go through it yourself. Your teammate brings the exit key: then you both get out.'
         + ' Move: WASD or arrow keys. A wrong ' + noun + ' is noisy!' + catTip
       : isRunner && part === 1
@@ -646,7 +678,8 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     $('#layout').classList.toggle('solo', solo);
     renderTeam(m.team);
     refreshRunnerUI();
-    updateHud({ tl: m.tl != null ? m.tl : m.timeLimit, al: m.al || 0, cro: 0, ul: 0, nt: [null, null, null], part, kd: -1, ke: -1, dop: 0 });
+    if (pit) updatePit({ tl: m.tl != null ? m.tl : m.timeLimit, need: m.need || 3, rs: (m.runners || []).map(() => ({ k: 0, st: 0, pl: 0 })) });
+    else updateHud({ tl: m.tl != null ? m.tl : m.timeLimit, al: m.al || 0, cro: 0, ul: 0, nt: [null, null, null], part, kd: -1, ke: -1, dop: 0 });
     renderBoard();
     renderDrop();
     show('game');
@@ -665,6 +698,18 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     o.classList.add('out');
     introTimers.push(setTimeout(() => { o.classList.add('hidden'); o.classList.remove('out'); }, 380));
   }
+  function playPitIntro(m) {
+    const total = 3.5, elapsed = Math.max(0, total - m.intro);
+    introEnd = performance.now() + m.intro * 1000;
+    $('#introTitle').textContent = '🐍 Part 3 of 3 · Final stage';
+    $('#introSub').textContent = 'Every critter for themselves! Grab 3 🍪, then dive into a mouse hole.';
+    $('#introList').innerHTML = '';
+    const go = $('#introGo'); go.textContent = '3… 2… 1… Go! 🐍';
+    go.style.animation = 'none'; void go.offsetWidth; go.style.animation = '';
+    go.style.animationDelay = (0.8 - elapsed).toFixed(2) + 's';
+    const o = $('#introOverlay'); o.classList.remove('hidden', 'out');
+    introTimers.push(setTimeout(() => { hideIntro(false); SFX.play('start'); }, m.intro * 1000));
+  }
   function introRole(t, many, two) {
     const parts = [];
     if (t.isRunner) parts.push('🏃 ' + (two ? (t.runnerIndex === 0 ? 'Runner A · exit room' : 'Runner B · back room') : 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '')));
@@ -676,6 +721,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   }
   function playIntro(m) {
     hideIntro(true);
+    if (m.part === 3) return playPitIntro(m);
     const team = (m.team || []).slice();
     const rank = t => (t.isRunner ? t.runnerIndex : 100 + (t.types.includes('clue') ? 0 : 50));
     team.sort((a, b) => rank(a) - rank(b));
@@ -731,13 +777,26 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   let dropKey = '';
   function renderDrop() {
     const box = $('#dropBox');
-    const drops = (S && S.rs && !ended) ? S.rs.map((r, i) => ({ r, i })).filter(d => d.r.c === 0 && !d.r.o) : [];
+    const drops = (S && S.rs && !ended) ? S.rs.map((r, i) => ({ r, i })).filter(d => d.r.c === 0 && !d.r.o && !(pit && d.r.st)) : [];
     if (!drops.length || !lobby) { box.classList.add('hidden'); dropKey = ''; return; }
     const isHost = lobby.hostId === lobby.you;
     const busy = new Set(runnersInfo.map(r => r.id));
     const cands = lobby.players.filter(p => p.connected && !busy.has(p.id));
     // the countdown only changes its own text: rebuilding the box every second would swap the buttons under the host's mouse
     const secs = S.dl != null ? ' The round is called off in ' + S.dl + 's if nobody takes over.' : '';
+    if (pit) { // Snake Pit: every critter for themselves, nobody can take over
+      const k = JSON.stringify(['pit', drops.map(d => d.i)]);
+      if (k === dropKey) return;
+      dropKey = k; box.innerHTML = '';
+      drops.forEach(d => {
+        const info = runnersInfo[d.i] || {};
+        const h = document.createElement('div'); h.innerHTML = '<b></b>';
+        h.firstChild.textContent = '🔌 ' + (info.avatar || '') + ' ' + (info.name || 'A critter') + ' lost their connection: back within 10 s or left behind.';
+        box.appendChild(h);
+      });
+      box.classList.remove('hidden');
+      return;
+    }
     const key = JSON.stringify([drops.map(d => d.i), cands.map(c => c.id), isHost]);
     if (key === dropKey) { box.querySelectorAll('.secs').forEach(e => { e.textContent = secs; }); return; }
     dropKey = key;
@@ -849,6 +908,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   let croAt = null;
   function onState(m) {
     if (ended) return;
+    if (m.part === 3) return onPitState(m);
     if (m.cro && croAt === null) { croAt = performance.now(); }
     S = m;
     const cats = m.cats || [{ x: m.gx, y: m.gy }];
@@ -882,6 +942,69 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     $('#sharedCard').classList.toggle('watched', !mine && !!unsure);
     if (myOut()) { closePad(); $('#hint').textContent = '🎉 You made it out! Cheer on your teammates and help them over Meet.'; }
     refreshRunnerUI();
+  }
+
+  // ----- Two rooms, Part 3: the Snake Pit -----
+  const PLACE = n => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+  const MEDAL = ['🥇', '🥈', '🥉'];
+  function onPitState(m) {
+    S = m;
+    if (!V) {
+      V = {
+        gx: m.gx, gy: m.gy, cats: [], sn: m.sn.map(p => p.slice()),
+        rs: m.rs.map((r, i) => ({ x: r.x, y: r.y, idx: i, out: !!r.o, avatar: (runnersInfo[i] && runnersInfo[i].avatar) || '🐭', name: (runnersInfo[i] && runnersInfo[i].name) || '' }))
+      };
+    }
+    m.rs.forEach((r, i) => { if (V.rs[i]) V.rs[i].out = !!r.o; });
+    V.fx = fxList;
+    updatePit(m);
+    renderDrop();
+    refreshRunnerUI();
+  }
+  function updatePit(s) {
+    $('#timer').textContent = fmt(s.tl);
+    const need = s.need || 3, rs = s.rs || [];
+    const mine = rs[myIdx];
+    const l = $('#loot');
+    l.classList.toggle('got', !!(mine && mine.st === 0 && mine.k >= need));
+    l.textContent = !mine ? '👀 Watching the Snake Pit'
+      : mine.st === 1 ? '✅ Safe · ' + PLACE(mine.pl)
+      : mine.st === 2 ? '🐍 Left behind'
+      : '🍪 ' + mine.k + '/' + need + (mine.k >= need ? ' · Dive into a mouse hole!' : ' crumbs, then a mouse hole');
+    ['#notesPill', '#doorPill', '#checkedPill'].forEach(sel => $(sel).classList.add('hidden'));
+    const n = st => rs.filter(r => r.st === st).length;
+    const op = $('#outPill'); op.classList.remove('hidden');
+    op.textContent = '🎉 Safe ' + n(1) + ' · 🐍 Out ' + n(2) + ' · 🏃 Inside ' + n(0);
+    // the Safe / Out rows, in escape order
+    const key = JSON.stringify(rs.map(r => [r.st, r.pl]));
+    if (key !== pitKey) {
+      pitKey = key;
+      const box = $('#pitRows'); box.innerHTML = '';
+      const who = i => { const r = runnersInfo[i] || {}; return (r.avatar || '🐭') + ' ' + (r.name || '?'); };
+      const safe = rs.map((r, i) => ({ r, i })).filter(x => x.r.st === 1).sort((a, b) => a.r.pl - b.r.pl);
+      const out = rs.map((r, i) => ({ r, i })).filter(x => x.r.st === 2);
+      const row = (title, items) => {
+        const d = document.createElement('div');
+        const b = document.createElement('b'); b.textContent = title; d.appendChild(b);
+        d.appendChild(document.createTextNode(items.length ? items.join(' · ') : '–'));
+        box.appendChild(d);
+      };
+      row('Safe:', safe.map(x => (MEDAL[x.r.pl - 1] || PLACE(x.r.pl)) + ' ' + who(x.i)));
+      row('Out:', out.map(x => who(x.i)));
+    }
+    // my own result: a big banner, then a small badge that stays
+    // (out because the time ran out: no banner, the end screen says it)
+    if (mine && mine.st && pitDone !== String(mine.st) && !(mine.st === 2 && s.tl <= 0)) {
+      pitDone = String(mine.st);
+      const b = $('#pitBanner');
+      b.className = 'pitbanner ' + (mine.st === 1 ? 'safe' : 'caught');
+      b.textContent = mine.st === 1 ? '🎉 You escaped! ' + PLACE(mine.pl) + ' of ' + rs.length : '🐍 Caught! You\'re left behind.';
+      clearTimeout(bannerTimer);
+      bannerTimer = setTimeout(() => b.classList.add('hidden'), 2000);
+      $('#roleBadge').textContent = mine.st === 1 ? '✅ Safe · ' + PLACE(mine.pl) : '🐍 Left behind';
+      $('#hint').textContent = mine.st === 1 ? '🎉 You are safe! Watch the others try to get out.' : '🐍 The snake got you. Watch the others try to get out.';
+      clearInputs();
+    }
   }
 
   // ----- game events: a sound, a little animation where it happened, a shake for the loud ones -----
@@ -936,6 +1059,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   // ----- end of round -----
   function showEnd(m) {
     ended = true; closePad(); clearInputs(); send({ t: 'input', dx: 0, dy: 0 }); refreshRunnerUI();
+    clearTimeout(bannerTimer); $('#pitBanner').classList.add('hidden');
     endMsg = m;
     setDrama(0, 999, 0);
     $('#dropBox').classList.add('hidden');
@@ -987,6 +1111,17 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     tot.innerHTML = '<span>Round total</span><span></span>'; tot.lastChild.textContent = '+' + sc.pts;
     pb.appendChild(tot);
     if (m.board) tallyHTML($('#endTally'), m.board);
+    snakeTally($('#endSnakeList'), $('#endSnake'), m.board);
+    const sc3 = $('#snakeCard'), sr = $('#snakeResult');
+    sc3.classList.toggle('hidden', !m.snake);
+    sr.innerHTML = '';
+    if (m.snake) {
+      const line = (txt) => { const d = document.createElement('div'); d.textContent = txt; sr.appendChild(d); };
+      if (m.snake.order.length) m.snake.order.forEach((o, i) => line((MEDAL[i] || PLACE(i + 1)) + ' ' + o.avatar + ' ' + o.name));
+      else line('Nobody got out this time!');
+      const WHY = { caught: '🐍', time: '⏰', left: '🔌' };
+      if (m.snake.left.length) line('Left behind: ' + m.snake.left.map(o => (WHY[o.why] || '') + ' ' + o.avatar + ' ' + o.name).join(' · '));
+    }
     // replay starts right away at 4x (drawReplayFrame sizes the canvas for the room it shows)
     rp = m.replay && m.replay.frames && m.replay.frames.length ? { data: m.replay, rv, t: 0, playing: true, speed: 4 } : null;
     $('#replayCv').parentElement.classList.toggle('hidden', !rp);
@@ -1178,6 +1313,10 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
           v.x += (r.x - v.x) * k; v.y += (r.y - v.y) * k;
         });
         V.gx += (S.gx - V.gx) * k; V.gy += (S.gy - V.gy) * k;
+        if (S.sn) {
+          if (!V.sn || V.sn.length !== S.sn.length) V.sn = S.sn.map(p => p.slice());
+          else V.sn.forEach((p, i) => { p[0] += (S.sn[i][0] - p[0]) * k; p[1] += (S.sn[i][1] - p[1]) * k; });
+        }
         (S.cats || []).forEach((c, i) => { const vc = V.cats[i]; if (vc) { vc.x += (c.x - vc.x) * k; vc.y += (c.y - vc.y) * k; } });
         V.t = t / 1000;
         V.pop = croAt === null ? null : (t - croAt) / 1000;
@@ -1187,7 +1326,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       const opts = own ? { light: own } : {};
       // "E: open the red cupboard": what Space / E would do right now (decided by the same rules as the server)
       let btn = 'OPEN';
-      if (canPlay() && S && V && S.rs[myIdx] && V.rs[myIdx]) {
+      if (!pit && canPlay() && S && V && S.rs[myIdx] && V.rs[myIdx]) {
         const pr = RULES.promptText(D.getRoom(), RULES.interactTarget(D.getRoom(), S.rs[myIdx].x, S.rs[myIdx].y), S, myIdx);
         if (pr) {
           opts.prompt = { x: V.rs[myIdx].x, y: V.rs[myIdx].y, text: pr.text, done: pr.done, key: document.body.classList.contains('touch') ? '👆' : 'E' };
@@ -1196,7 +1335,8 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       }
       if (actBtn.textContent !== btn) actBtn.textContent = btn;
       actBtn.classList.toggle('dim', !opts.prompt);
-      D.drawShared(sharedCtx, S, V, opts);
+      if (pit) D.drawSnakePit(sharedCtx, S, V, { me: myIdx });
+      else D.drawShared(sharedCtx, S, V, opts);
       panels.forEach(p => {
         D.drawMap(p.ctx, S, V, p.data);
       });

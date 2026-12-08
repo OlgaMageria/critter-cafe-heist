@@ -79,7 +79,7 @@ async function twoRooms(browser) {
     const spec = tabs.find(t => advOf(t).some(a => a.type === 'clue'));
     const maps = tabs.filter(t => advOf(t).some(a => a.type === 'map'));
     ok(A && B && spec && maps.length === 2 && R.twoRoom, 'two Runners, a Clue Keeper and two Mappers in a two-room map');
-    ok((await A.page.textContent('#partPill')).includes('Part 1 of 2'), 'the HUD says Part 1 of 2');
+    ok((await A.page.textContent('#partPill')).includes('Part 1 of 3'), 'the HUD says Part 1 of 3');
     const ratio = async (page, sel) => page.$eval(sel, c => c.width / c.height);
     ok(Math.abs(await ratio(A.page, '#shared') - 2.3) < 0.01, 'the Runner view is 23 x 10');
     ok((await spec.page.$$('.keyset')).length === 2, 'the only Clue Keeper sees clues for both keys');
@@ -129,7 +129,7 @@ async function twoRooms(browser) {
     await tp(B, R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
     await sleep(900);
     ok(tabs.every(t => t.starts === 2 && t.start.part === 2), 'both out: Part 2 starts');
-    ok((await A.page.textContent('#partPill')).includes('Part 2 of 2'), 'the HUD says Part 2 of 2');
+    ok((await A.page.textContent('#partPill')).includes('Part 2 of 3'), 'the HUD says Part 2 of 3');
     ok(Math.abs(await ratio(A.page, '#shared') - 1.6) < 0.01, 'the Runner view is back to 16 x 10');
     ok((await spec.page.$$('.keyset')).length === 0 && (await spec.page.$$('.decoder')).length === 1, 'the Clue Keeper now has croissant clues and the decoder card');
     ok(maps.every(M => advOf(M).find(a => a.type === 'map').half == null), 'in Part 2 both Mappers see the whole café');
@@ -146,10 +146,104 @@ async function twoRooms(browser) {
       A.server.send(JSON.stringify({ t: 'code', code: dbg2.code === '111' ? '222' : '111' })); await sleep(3300);
     }
     ok(await host.page.isVisible('#endOverlay'), 'the round ends');
+    ok(tabs.every(t => t.starts === 2), 'a lost café has no Part 3');
     ok((await host.page.textContent('#reveal')).includes('key'), 'the end screen says where the keys were');
     await sleep(1500);
     await shot(host.page, '13-two-end');
     ok(errors.length === 0, 'no errors in the browser console (two rooms)' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  } finally {
+    for (const t of tabs) await t.page.context().close();
+    srv.kill();
+  }
+}
+
+// Two rooms, Part 3 in the browser: 5 tabs, the host skips to the Snake Pit (test mode), one critter escapes
+async function snakePit(browser) {
+  console.log('\n--- the Snake Pit in the browser ---');
+  const port = PORT - 2;
+  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', CCH_SNAKE_TIME: '14' } });
+  await new Promise((res, rej) => {
+    let log = '';
+    const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
+    srv.stdout.on('data', d => { log += d; if (log.includes('is running')) { clearTimeout(t); res(); } });
+  });
+  const errors = [], tabs = [];
+  try {
+    for (const name of ['Pia', 'Quin', 'Rae', 'Sol', 'Tad']) {
+      const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+      const T = { name, page, start: null, last: null, server: null, starts: 0 };
+      page.on('console', m => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
+      page.on('pageerror', e => errors.push(name + ': ' + e.message));
+      await page.routeWebSocket(/\/ws$/, ws => {
+        const server = ws.connectToServer(); T.server = server;
+        ws.onMessage(m => server.send(m));
+        server.onMessage(m => {
+          const j = JSON.parse(m);
+          if (j.t === 'start') { T.start = j; T.starts++; } else if (j.t === 's') T.last = j;
+          ws.send(m);
+        });
+      });
+      await page.goto('http://localhost:' + port);
+      await page.fill('#nameInput', name);
+      await page.click('#joinBtn');
+      await sleep(300);
+      tabs.push(T);
+    }
+    const host = tabs[0];
+    await sleep(300);
+    await host.page.click('#modeTwo'); await sleep(300);
+    await host.page.click('#startBtn'); await sleep(900);
+    host.server.send(JSON.stringify({ t: 'part3' })); await sleep(900);
+    ok(tabs.every(t => t.start && t.start.part === 3), 'everyone is in Part 3');
+    for (const t of tabs) ok((await t.page.textContent('#partPill')).includes('Part 3 of 3'), t.name + ' sees "Part 3 of 3"');
+    const R = host.start.room;
+    ok(Math.abs(await host.page.$eval('#shared', c => c.width / c.height) - R.W / R.H) < 0.01, 'one big 20 x 12 view');
+    ok(await host.page.$eval('#layout', e => e.classList.contains('solo')) && (await host.page.$$('#panels .card')).length === 0, 'no specialist screens');
+    const mint = await host.page.$eval('#shared', (c, p) => {
+      const k = c.width / p.W, d = c.getContext('2d');
+      return p.pts.some(([x, y]) => { const v = d.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data; return v[1] > v[0] && v[1] > v[2]; });
+    }, { W: R.W, pts: host.last.sn.slice(0, 4) });
+    ok(mint, 'the snake is drawn mint green');
+    ok((await host.page.textContent('#loot')).includes('0/3'), 'my crumbs are in the HUD: ' + await host.page.textContent('#loot'));
+    await shot(host.page, '14-snake-pit');
+    // Quin grabs 3 crumbs and dives into the left hole
+    const Q = tabs.find(t => t.start.role.runnerIndex === 1);
+    const tp = async (x, y) => { Q.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(250); };
+    for (let i = 0; i < 3; i++) {
+      const hd = Q.last.sn[0];
+      const cr = Q.last.cr.slice().sort((a, b) => Math.hypot(b[0] - hd[0], b[1] - hd[1]) - Math.hypot(a[0] - hd[0], a[1] - hd[1]))[0];
+      await tp(cr[0], cr[1]);
+    }
+    ok(Q.last.rs[1].k === 3, 'Quin has 3 crumbs');
+    await tp(1.5, R.H / 2);
+    await sleep(300);
+    ok(await Q.page.isVisible('#pitBanner') && (await Q.page.textContent('#pitBanner')).includes('You escaped!'), 'Quin sees "You escaped!": ' + await Q.page.textContent('#pitBanner'));
+    await shot(Q.page, '15-snake-escaped');
+    await sleep(2600);
+    ok(!(await Q.page.isVisible('#pitBanner')) && (await Q.page.textContent('#roleBadge')).includes('✅ Safe'), 'then a small "✅ Safe" badge stays');
+    // Tad drops: the host gets no hand-over buttons in Part 3
+    const tad = tabs.find(t => t.name === 'Tad');
+    tabs.splice(tabs.indexOf(tad), 1);
+    await tad.page.context().close(); await sleep(900);
+    const drop = await host.page.textContent('#dropBox');
+    ok(await host.page.isVisible('#dropBox') && drop.includes('10 s') && (await host.page.$$('#dropBox button')).length === 0, 'a dropped critter: "back within 10 s", no hand-over buttons: ' + drop);
+    const rows = await host.page.textContent('#pitRows');
+    ok(rows.includes('🥇') && rows.includes('Quin'), 'everyone sees Quin in the Safe row with 🥇: ' + rows);
+    // the end: the snake result, the tally, and Reset scores clears it
+    await host.page.waitForSelector('#endOverlay', { state: 'visible', timeout: 20000 });
+    await sleep(300);
+    ok(!(await host.page.isVisible('#pitBanner')), 'time ran out: no "Caught!" banner over the end screen for someone who was not caught');
+    const card = await host.page.textContent('#snakeCard');
+    ok(await host.page.isVisible('#snakeCard') && card.includes('Snake stage') && /🥇[^·]*Quin/.test(card), 'the end screen has the Snake stage card with Quin 🥇: ' + card);
+    ok(/Left behind/.test(card) && /Pia/.test(card), 'and who was left behind');
+    ok((await host.page.textContent('#endSnake')).includes('Quin 1/1'), 'the escape tally on the end screen: ' + await host.page.textContent('#endSnake'));
+    await sleep(800); await shot(host.page, '16-snake-end');
+    await host.page.click('#endBtns .ghost'); await sleep(600);
+    ok(await host.page.isVisible('#boardSnake') && (await host.page.textContent('#boardSnake')).includes('Quin 1/1'), 'the waiting room shows the snake escapes: ' + await host.page.textContent('#boardSnake'));
+    host.page.once('dialog', d => d.accept());
+    await host.page.click('#resetBtn'); await sleep(600);
+    ok(!(await host.page.isVisible('#boardSnake')), 'Reset scores clears the snake escapes');
+    ok(errors.length === 0, 'no errors in the browser console (Snake Pit)' + (errors.length ? ': ' + errors.join(' | ') : ''));
   } finally {
     for (const t of tabs) await t.page.context().close();
     srv.kill();
@@ -318,6 +412,7 @@ async function twoRooms(browser) {
     ok((await other.page.$$('.floater')).length === 1, 'a reaction floats up on the other screens');
     ok(errors.length === 0, 'no errors in the browser console' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await twoRooms(browser);
+    await snakePit(browser);
   } catch (e) { console.error(e); fails++; }
   await browser.close();
   srv.kill();

@@ -415,7 +415,16 @@ async function introFlow() {
   const p0 = R.starts[0];
   ok(runner.last.tl > runner.start.timeLimit - 1, 'the clock starts after the intro (' + runner.last.tl + ' of ' + runner.start.timeLimit + ')');
   await sleep(400);
-  ok(Math.abs(runner.me().x - p0.x) > 0.3, 'after the intro the Runner moves');
+  // the room is random: the start spot may have furniture on its right, so try every direction
+  let moved = Math.abs(runner.me().x - p0.x) > 0.3;
+  for (const [dx, dy] of [[-1, 0], [0, 1], [0, -1]]) {
+    if (moved) break;
+    const q = { ...runner.me() };
+    runner.send({ t: 'input', dx, dy }); await sleep(400);
+    moved = dd(runner.me().x, runner.me().y, q) > 0.3;
+  }
+  runner.send({ t: 'input', dx: 0, dy: 0 });
+  ok(moved, 'after the intro the Runner moves');
   ok(!runner.evs.length && !runner.last.al, 'Space / E during the intro did nothing');
   cs.forEach(c => c.ws.close());
   await sleep(200);
@@ -603,16 +612,148 @@ async function twoRoomFlow() {
   ok(B.last.cro === 1 && B.last.car === 1, 'Part 2: Runner B carries the croissant');
   const mat2 = { x: R.exit.x + R.exit.w / 2, y: R.exit.y + R.exit.h / 2 };
   await tp(B, mat2.x, mat2.y);
-  await waitFor(() => cs.every(c => c.end));
+  // a won café leads into Part 3, the Snake Pit
+  await waitFor(() => cs.every(c => c.starts === 3 && c.last && c.last.part === 3));
+  ok(cs.every(c => c.start.part === 3 && c.start.room.snakePit && c.start.role.isRunner), 'the croissant got out: everyone goes into Part 3 as a critter');
+  ok(!cs.some(c => c.end), 'the round is not over yet');
+  ok(cs[0].lobby.board.rounds === 1 && cs[0].lobby.board.wins === 1, 'the team score is already counted as a win');
+  R = cs[0].start.room;
+  const first = cs.find(c => c.idx() === 0);
+  await grabCrumbs(first, 3); await toHole(first);
+  await waitFor(() => cs.every(c => c.end), 20000);
   const end = cs[0].end;
   ok(end && end.win, 'the round is won when the croissant gets out of Part 2');
   const labels = (end.score.parts || []).map(x => x.label).join(' | ');
   ok(/key/.test(labels) && /Middle door/.test(labels) && /two rooms/.test(labels) && /croissant got out/.test(labels), 'one score for both parts: ' + labels);
-  ok(end.replay.parts && end.replay.parts.length === 2 && end.replay.parts[0].room.twoRoom && end.replay.parts[1].t0 > 0, 'one replay with both parts');
+  ok(end.replay.parts && end.replay.parts.length === 2 && end.replay.parts[0].room.twoRoom && end.replay.parts[1].t0 > 0, 'one replay with both parts (Part 3 is not in it)');
+  ok(!end.replay.events.some(e => ['crumb', 'safe', 'caught'].includes(e.k)), 'no Snake Pit events in the replay');
   ok(end.replay.frames.some(f => f.gs.length === 2) && end.replay.frames.some(f => f.gs.length === 1), 'the replay has two cats in Part 1 and one in Part 2');
   ok(end.reveal.keys && end.reveal.keys.door && end.reveal.keys.exit, 'the end reveals where the keys were');
+  ok(end.snake && end.snake.order.length === 1 && end.snake.order[0].id === first.id && end.snake.left.length === 5, 'and the snake result: 1 escaped, 5 left behind');
   cs.forEach(c => c.ws.close());
   await sleep(200);
+}
+
+// Part 3 starts: everyone of the round is a critter, a late joiner watches, a reload gets Part 3 back
+async function snakeStart() {
+  console.log('\n--- the Snake Pit: Part 3 starts ---');
+  const { cs } = await startTwo(5, 'S');
+  const late = client('Slate'); await late.joined(); await waitFor(() => late.start);
+  ok(late.start.role.spectator, 'someone who joins during the round watches');
+  const s0 = cs.map(c => c.starts);
+  cs[0].send({ t: 'part3' });
+  await waitFor(() => cs.every((c, i) => c.starts === s0[i] + 1) && cs.every(c => c.last && c.last.part === 3));
+  const st = cs[0].start;
+  ok(cs.every(c => c.start.part === 3 && c.start.room.snakePit), 'everyone gets Part 3 in the Snake Pit');
+  ok(st.runners.length === 5 && cs.every(c => c.start.role.isRunner) && JSON.stringify(cs.map(c => c.idx()).sort()) === '[0,1,2,3,4]', 'all 5 players are critters, indexes 0-4');
+  await waitFor(() => late.start.part === 3);
+  ok(late.start.role.spectator, 'the late joiner still only watches Part 3');
+  const s = cs[0].last;
+  ok(s.sn.length === 6 && s.cr.length === 5 && s.tl > 88 && s.tl <= 90 && s.need === 3, 'the first state: a snake of 6, 5 crumbs, 90 s, 3 crumbs needed (' + s.sn.length + ', ' + s.cr.length + ', ' + s.tl + ')');
+  ok(s.rs.length === 5 && s.rs.every(r => r.st === 0 && r.k === 0), 'every critter is inside with no crumbs');
+  ok(cs[0].lobby.board.rounds === 1 && cs[0].lobby.board.wins === 1 && !cs.some(c => c.end), 'the team result is counted as a win, the round goes on');
+  const back = cs[2], idx = back.idx();
+  back.ws.close(); await sleep(300);
+  const again = client(back.name); await again.joined(); await waitFor(() => again.start && again.start.part === 3);
+  ok(again.start.role.runnerIndex === idx, 'a reload during Part 3 gets Part 3 back with the same critter');
+  cs.concat([late, again]).forEach(c => { try { c.ws.close(); } catch (e) {} });
+  await sleep(200);
+}
+
+// Part 3 helpers: grab crumbs far from the snake's head, then step next to the left mouse hole
+const tpTo = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(180); };
+async function grabCrumbs(c, n) {
+  for (let i = 0; i < n; i++) {
+    const s = c.last, hd = { x: s.sn[0][0], y: s.sn[0][1] };
+    const cr = s.cr.slice().sort((a, b) => dd(b[0], b[1], hd) - dd(a[0], a[1], hd))[0];
+    const k0 = s.rs[c.idx()].k;
+    await tpTo(c, cr[0], cr[1]);
+    await waitFor(() => c.last.rs[c.idx()].k > k0, 2000).catch(() => {});
+  }
+}
+const toHole = async c => { await tpTo(c, 1.5, R.H / 2); await sleep(150); };
+async function intoPart3(n, label) {
+  const t = await startTwo(n, label);
+  const s0 = t.cs.map(c => c.starts);
+  t.cs[0].send({ t: 'part3' });
+  await waitFor(() => t.cs.every((c, i) => c.starts === s0[i] + 1 && c.last && c.last.part === 3));
+  R = t.cs[0].start.room;
+  return t.cs;
+}
+
+// Part 3: crumbs, an escape, a catch, the timer, the result and the tally
+async function snakeFlow() {
+  console.log('\n--- the Snake Pit: crumbs, escapes, catches ---');
+  const cs = await intoPart3(5, 'F');
+  const A = cs.find(c => c.idx() === 0), B = cs.find(c => c.idx() === 1);
+  const evs0 = A.evs.length, pads0 = A.keypad.length;
+  A.send({ t: 'interact' }); A.send({ t: 'code', code: '123' }); await sleep(250);
+  ok(A.keypad.length === pads0 && A.evs.length === evs0, 'Space / E and door codes do nothing in Part 3');
+  const others0 = A.last.rs.map((r, i) => i === 0 ? 0 : r.k);
+  await grabCrumbs(A, 3);
+  ok(A.last.rs[0].k === 3, 'a critter picks up 3 crumbs by walking over them');
+  ok(A.last.rs.every((r, i) => i === 0 || r.k === others0[i]), "A's crumbs count for nobody else");
+  ok(A.last.cr.length === 5, 'every crumb picked up is replaced');
+  ok(A.evs.filter(e => e.k === 'crumb' && e.i === 0).length === 3, 'a crumb event for every pickup');
+  await toHole(A);
+  ok(A.last.rs[0].st === 1 && A.last.rs[0].pl === 1, 'with 3 crumbs at a mouse hole: escaped, 1st');
+  ok(A.evs.some(e => e.k === 'safe' && e.i === 0 && e.pl === 1), 'the escape is an event with the place');
+  ok(cs.every(c => c.toasts.some(t => t.includes('escaped'))), 'everybody is told');
+  cs[0].send({ t: 'see', on: true });
+  for (let i = 0; i < 15 && B.last.rs[1].st === 0; i++) await tpTo(B, B.last.sn[0][0], B.last.sn[0][1]);
+  cs[0].send({ t: 'see', on: false });
+  ok(B.last.rs[1].st === 2 && B.evs.some(e => e.k === 'caught' && e.i === 1), 'touching the snake: caught');
+  await waitFor(() => cs.every(c => c.end), 20000);
+  const end = cs[0].end;
+  ok(end.win && end.snake, 'the round ends with the team win and the snake result');
+  ok(end.snake.order.length === 1 && end.snake.order[0].id === A.id, 'the escape order: ' + end.snake.order.map(o => o.name).join(', '));
+  const why = Object.fromEntries(end.snake.left.map(l => [l.id, l.why]));
+  ok(end.snake.left.length === 4 && why[B.id] === 'caught' && Object.keys(why).filter(id => id !== B.id).every(id => why[id] === 'time'), 'left behind: B caught, the rest ran out of time');
+  await waitFor(() => cs[0].lobby.board.snake && cs[0].lobby.board.snake[A.id]);
+  const tb = cs[0].lobby.board.snake;
+  ok(tb[A.id].escapes === 1 && tb[A.id].played === 1 && cs.filter(c => c !== A).every(c => tb[c.id].escapes === 0 && tb[c.id].played === 1), 'the tally: A 1/1, everyone else 0/1');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// Part 3: a dropped player has a few seconds to come back
+async function snakeDrop() {
+  console.log('\n--- the Snake Pit: a dropped player ---');
+  const cs = await intoPart3(5, 'D');
+  const X = cs.find(c => c.idx() === 1), W = cs.find(c => c.idx() === 0);
+  await grabCrumbs(X, 1);
+  X.ws.close(); await sleep(1000);
+  ok(W.last.rs[1].st === 0 && W.last.rs[1].c === 0, 'a dropped critter is still inside for a moment');
+  ok(!W.toasts.some(t => t.includes('hand their critter')) && W.toasts.some(t => t.includes('10 s')), 'the toast says "back within 10 s", no hand-over: ' + W.toasts.slice(-1));
+  const X2 = client(X.name); await X2.joined(); await waitFor(() => X2.last && X2.last.part === 3);
+  ok(X2.start.role.runnerIndex === 1 && X2.last.rs[1].st === 0 && X2.last.rs[1].k === 1, 'back in time: same critter, crumbs kept');
+  X2.ws.close();
+  await waitFor(() => W.last.rs[1].st === 2, 6000).catch(() => {});
+  ok(W.last.rs[1].st === 2, 'not back after the grace time: left behind');
+  await waitFor(() => W.end, 20000);
+  ok(W.end.snake.left.some(l => l.id === X.id && l.why === 'left'), 'and the result says they left');
+  cs.forEach(c => { try { c.ws.close(); } catch (e) {} });
+  await sleep(200);
+}
+
+// Part 3 with only one player still connected
+async function snakeSolo() {
+  console.log('\n--- the Snake Pit: only one player left ---');
+  const { cs } = await startTwo(5, 'O');
+  for (const c of cs.slice(1)) c.ws.close();
+  await sleep(400);
+  const s0 = cs[0].starts;
+  cs[0].send({ t: 'part3' });
+  await waitFor(() => cs[0].starts === s0 + 1 && cs[0].last && cs[0].last.part === 3);
+  R = cs[0].start.room;
+  ok(cs[0].start.runners.length === 5, 'everyone who played the round gets a critter, even if offline at the win');
+  const B = client(cs[1].name); await B.joined(); await waitFor(() => B.last && B.last.part === 3);
+  ok(B.start.role.isRunner && B.last.rs[B.idx()].st === 0, 'back in time: they play their critter');
+  B.ws.close();
+  await grabCrumbs(cs[0], 3); await toHole(cs[0]);
+  await waitFor(() => cs[0].end, 8000).catch(() => {});
+  ok(cs[0].end && cs[0].end.snake.order.length === 1 && cs[0].end.snake.left.filter(l => l.why === 'left').length === 4, 'the others are left behind after the grace time and the round ends');
+  cs[0].ws.close(); await sleep(200);
 }
 
 async function twoRoomRules() {
@@ -939,6 +1080,82 @@ function unitTests() {
     if (new Set(d.noteSyms).size !== 3 || d.code.length !== 3 || decode(d.decoder, d.noteSyms) !== d.code) badDoor++;
   }
   ok(badDoor === 0, 'every door has distinct digits per symbol, 3 distinct notes and a matching 3-digit code');
+  snakeUnitTests();
+}
+
+// ----- Part 3: the Snake Pit (snake.js, the tally in scoring.js) -----
+function snakeUnitTests() {
+  const Snake = require('../snake.js');
+  console.log('\n--- snake arena ---');
+  const a = Snake.buildArena();
+  const h = a.runner.half;
+  const solidAt = (x, y, r) => a.solids.some(s => x + r > s.x && x - r < s.x + s.w && y + r > s.y && y - r < s.y + s.h);
+  const free = (x, y, r) => !(x - r < 1 || x + r > a.W - 1 || y - r < 1 || y + r > a.H - 1 || solidAt(x, y, r));
+  ok(a.W === 20 && a.H === 12 && a.snakePit && a.holes.length === 4 && a.starts.length >= 15, 'the arena is 20 x 12 with 4 holes and 15+ start spots');
+  ok(a.snake.need === 3 && a.snake.time === 90 && a.snake.startLen === 6, 'the snake settings live in room.js (3 crumbs, 90 s, length 6)');
+  ok(a.starts.every(p => free(p.x, p.y, h)), 'every start spot is free floor');
+  ok(a.starts.every(p => a.holes.every(o => dd(p.x, p.y, o) > 2)), 'no start spot is within 2 tiles of a hole');
+  ok(a.holes.every(o => {
+    const ix = o.side === 'left' ? 0.5 : o.side === 'right' ? -0.5 : 0, iy = o.side === 'top' ? 0.5 : o.side === 'bottom' ? -0.5 : 0;
+    return free(o.x + ix, o.y + iy, h);
+  }), 'a critter can stand right in front of every hole');
+  ok(Snake.crumbTarget(1) === 4 && Snake.crumbTarget(5) === 5 && Snake.crumbTarget(6) === 6 && Snake.crumbTarget(15) === 8, 'crumbs on the floor: 4, +1 per 3 players, at most 8');
+  const head = { x: 10, y: 6 }, pts = [{ x: 3, y: 3 }, { x: 16, y: 9 }];
+  let bad = 0, none = 0;
+  for (let i = 0; i < 500; i++) {
+    const c = Snake.spawnCrumb(a, { head, points: pts });
+    if (!c) { none++; continue; }
+    if (!free(c.x, c.y, 0.2) || dd(c.x, c.y, head) < 3 || a.holes.some(o => dd(c.x, c.y, o) < 2) || pts.some(p => dd(c.x, c.y, p) < 1)) bad++;
+  }
+  ok(bad === 0 && none === 0, 'crumbs spawn on free floor, away from the head, the holes and each other (' + bad + ' bad, ' + none + ' none)');
+
+  console.log('\n--- snake movement ---');
+  const C = a.snake;
+  let sn = Snake.makeSnake(a);
+  let body = Snake.body(sn);
+  ok(body.length === 6 && dd(body[0].x, body[0].y, { x: 10, y: 6 }) < 0.01, 'the snake starts in the middle with 6 segments');
+  ok(body.slice(1).every((p, i) => Math.abs(dd(p.x, p.y, body[i]) - C.seg) < 0.01), 'its segments are ' + C.seg + ' tiles apart');
+  const ang0 = sn.ang;
+  Snake.stepSnake(sn, { x: body[0].x, y: body[0].y - 5 }, a, 0.1);
+  const turned = Math.abs(sn.ang - ang0) * 180 / Math.PI;
+  ok(turned > 1 && turned <= C.turn * 0.1 + 0.5, 'it turns toward its target, at most ' + C.turn + ' degrees a second (' + turned.toFixed(1) + ' in 0.1 s)');
+  // a long snake chasing random targets for 2 minutes never stops and never goes into furniture or walls
+  sn = Snake.makeSnake(a);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let target = { x: 3, y: 3 }, slow = 0, inside = 0;
+  for (let i = 0; i < 2400; i++) {
+    if (i % 60 === 0) target = { x: 1.5 + rnd() * 17, y: 1.5 + rnd() * 9 };
+    if (i % 100 === 99) Snake.grow(sn);
+    const h0 = Snake.body(sn)[0];
+    Snake.stepSnake(sn, target, a, 0.05);
+    const h1 = Snake.body(sn)[0];
+    if (dd(h0.x, h0.y, h1) < 0.9 * sn.speed * 0.05) slow++;
+    if (!free(h1.x, h1.y, 0.05)) inside++;
+  }
+  ok(slow === 0 && inside === 0 && Snake.body(sn).length === 30, 'snake never stalls: 2 minutes, grown to 30, never slowed or inside furniture/walls (' + slow + ' slow, ' + inside + ' inside)');
+  sn = Snake.makeSnake(a); body = Snake.body(sn);
+  ok(Snake.hits(sn, body[0].x, body[0].y, h), 'a critter on the head is caught');
+  ok(!Snake.hits(sn, body[0].x + C.headR * C.catchScale + h + 0.05, body[0].y, h), 'a near miss in front of the head is not');
+  for (let i = 0; i < 30; i++) Snake.grow(sn);
+  ok(sn.len === 36 && Math.abs(sn.speed - C.maxSpeed) < 1e-9, 'growing 30 times: 36 segments and the speed stops at ' + C.maxSpeed);
+  sn = Snake.makeSnake(a); const hd = Snake.body(sn)[0];
+  const crit = (dx, st) => ({ x: hd.x + dx, y: hd.y, st: st || 0 });
+  const crumb2 = [{ x: hd.x, y: hd.y + 2 }];
+  ok(Snake.pickTarget(sn, [crit(1)], crumb2).x === hd.x + 1, 'it hunts a critter that is closer than a crumb');
+  ok(Snake.pickTarget(sn, [crit(5)], crumb2).y === hd.y + 2, 'it grabs a crumb near its head before a critter further away');
+  ok(Snake.pickTarget(sn, [crit(1, 1), crit(2, 2)], []) === null, 'nobody left inside and no crumbs: no target');
+
+  console.log('\n--- snake tally ---');
+  const Score = require('../scoring.js');
+  const bd = Score.makeBoard();
+  ok(bd.snake && Score.snakeTable(bd).length === 0, 'a new board has an empty snake tally');
+  const P = (id, escaped, name) => ({ id, name: name || id, avatar: '🐭', escaped });
+  Score.addSnake(bd, [P('Ana', true), P('Ben', false)]);
+  Score.addSnake(bd, [P('Ana', true), P('Ben', true, 'Benny'), P('Cleo', false)]);
+  const tb = Score.snakeTable(bd);
+  ok(tb.map(r => r.id + ' ' + r.escapes + '/' + r.played).join(', ') === 'Ana 2/2, Ben 1/2, Cleo 0/1', 'escapes are counted per player, most first: ' + tb.map(r => r.id + ' ' + r.escapes + '/' + r.played).join(', '));
+  ok(tb[1].name === 'Benny', 'a renamed player keeps their count and shows the new name');
+  ok(Score.snakeTable(Score.makeBoard()).length === 0, 'reset scores (a new board) clears the tally');
 }
 
 (async () => {
@@ -988,7 +1205,11 @@ function unitTests() {
     await run(catFlow, { CCH_CAT: '1', CCH_ROOM: 'kitchen:0' });
     await run(twoRoomFallback, {});
     await run(twoRoomRules, {});
-    await run(twoRoomFlow, {});
+    await run(twoRoomFlow, { CCH_SNAKE_TIME: '8' });
+    await run(snakeStart, {});
+    await run(snakeFlow, { CCH_SNAKE_TIME: '10' });
+    await run(snakeDrop, { CCH_SNAKE_TIME: '8', CCH_SNAKE_GRACE: '2' });
+    await run(snakeSolo, { CCH_SNAKE_GRACE: '2' });
     await run(mapperLeaves, {});
     // the whole door flow in every single layout of every room
     const only = quick ? Rooms.LIST.filter((_, i) => i % 5 === 0) : Rooms.LIST;
