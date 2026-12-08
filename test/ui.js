@@ -14,12 +14,12 @@ let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: SHOTS + '/' + name + '.png', fullPage: true }); };
 
-// Two rooms: 3 tabs on their own server (blind cat, random layouts). The host picks the mode,
+// Two rooms: 5 tabs on their own server (blind cat, random layouts). The host picks the mode,
 // Part 1 is played through over the page's WebSocket, then Part 2 must show a Classic room.
 async function twoRooms(browser) {
   console.log('\n--- two rooms in the browser ---');
   const port = PORT - 1;
-  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1' } });
+  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', CCH_INTRO: '1' } });
   await new Promise((res, rej) => {
     let log = '';
     const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
@@ -28,7 +28,7 @@ async function twoRooms(browser) {
   const errors = [];
   const tabs = [];
   try {
-    for (const name of ['Ana', 'Ben', 'Cleo']) {
+    const open = async name => {
       const bctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       const page = await bctx.newPage();
       const T = { name, page, start: null, last: null, server: null, starts: 0 };
@@ -48,23 +48,54 @@ async function twoRooms(browser) {
       await page.click('#joinBtn');
       await sleep(300);
       tabs.push(T);
-    }
+    };
+    for (const name of ['Ana', 'Ben', 'Cleo', 'Dev']) await open(name);
     const [host] = tabs;
-    ok(await host.page.isVisible('#modeTwo') && await host.page.isEnabled('#modeTwo'), 'the host can pick Two rooms with 3 players');
+    await sleep(300);
+    ok(await host.page.isDisabled('#modeTwo'), 'with 4 players Two rooms cannot be picked');
+    await open('Eli'); await sleep(300);
+    ok(await host.page.isVisible('#modeTwo') && await host.page.isEnabled('#modeTwo'), 'the host can pick Two rooms with 5 players');
     await host.page.click('#modeTwo'); await sleep(300);
     ok((await tabs[1].page.textContent('#modeNote')).includes('Two rooms'), 'the other players see the picked mode');
     await shot(host.page, '8-two-lobby');
-    await host.page.click('#startBtn'); await sleep(900);
+    await host.page.click('#startBtn'); await sleep(600);
+    // the "who is who" intro: everyone sees every player, one after another, name first and then the role
+    ok(await tabs[2].page.isVisible('#introOverlay'), 'every player sees the who-is-who intro');
+    ok((await host.page.$$('#introList .iname')).length === 5 && (await host.page.$$('#introList .irole')).length === 5, 'it lists all 5 players with a role each');
+    const op = (page, sel) => page.$eval(sel, e => +getComputedStyle(e).opacity);
+    ok(await op(host.page, '#introList .iname') > 0.5 && await op(host.page, '#introList li:last-child .irole') < 0.05, 'the first name is already there while the last role has not appeared yet');
+    const roles = await host.page.$$eval('#introList .irole', es => es.map(e => e.textContent));
+    ok(/Runner A/.test(roles[0]) && /Runner B/.test(roles[1]) && roles.some(r => /Clue Keeper/.test(r)) && roles.some(r => /Mapper · exit room/.test(r)) && roles.some(r => /Mapper · back room/.test(r)), 'Runners come first, then the jobs with their rooms: ' + roles.join(' | '));
+    ok((await tabs[3].page.textContent('#introList')).includes('(you)'), 'your own name is marked');
+    await sleep(3500);
+    await shot(host.page, '7b-intro');
+    await host.page.waitForSelector('#introOverlay', { state: 'hidden', timeout: 15000 });
+    ok(true, 'the intro goes away by itself');
+    await sleep(400);
     const R = host.start.room, keys = host.start.debug.keys;
     const A = tabs.find(t => t.start.role.isRunner && t.start.role.runnerIndex === 0);
     const B = tabs.find(t => t.start.role.isRunner && t.start.role.runnerIndex === 1);
-    const spec = tabs.find(t => !t.start.role.isRunner);
-    ok(A && B && spec && R.twoRoom, 'two Runners and one specialist in a two-room map');
+    const advOf = T => T.start.role.advisors || [];
+    const spec = tabs.find(t => advOf(t).some(a => a.type === 'clue'));
+    const maps = tabs.filter(t => advOf(t).some(a => a.type === 'map'));
+    ok(A && B && spec && maps.length === 2 && R.twoRoom, 'two Runners, a Clue Keeper and two Mappers in a two-room map');
     ok((await A.page.textContent('#partPill')).includes('Part 1 of 2'), 'the HUD says Part 1 of 2');
     const ratio = async (page, sel) => page.$eval(sel, c => c.width / c.height);
     ok(Math.abs(await ratio(A.page, '#shared') - 2.3) < 0.01, 'the Runner view is 23 x 10');
     ok((await spec.page.$$('.keyset')).length === 2, 'the only Clue Keeper sees clues for both keys');
-    ok(Math.abs(await spec.page.$eval('#panels canvas', c => c.width / c.height) - 2.3) < 0.01, 'the Mapper sees the whole two-room map');
+    for (const M of maps) {
+      const half = advOf(M).find(a => a.type === 'map').half;
+      const head = await M.page.textContent('#panels h3');
+      ok(head.includes(half === 0 ? 'exit room' : 'back room'), 'Mapper ' + M.name + ' is told which room they have: ' + head);
+      // the other room is covered: sample a pixel in it, and one in their own room
+      const px = (x, y) => M.page.$eval('#panels canvas', (c, p) => {
+        const k = c.width / p.W; const d = c.getContext('2d').getImageData(Math.floor(p.x * k), Math.floor(p.y * k), 1, 1).data;
+        return d[0] < 60 && d[1] < 60 && d[2] < 80;
+      }, { W: R.W, x, y });
+      const other = R.halves[1 - half], mine = R.halves[half];
+      ok(await px(other.x0 + 0.3, 1.3) && !(await px(mine.x0 + 0.3, 1.3)), 'Mapper ' + M.name + ' does not see the other room, but sees their own');
+    }
+    await shot(maps[0].page, '10b-two-mapper');
     ok((await A.page.textContent('#hint')).includes('middle door') && (await B.page.textContent('#hint')).includes('exit key'), 'each Runner is told their own goal');
     await shot(A.page, '9-two-runnerA');
     await shot(spec.page, '10-two-specialist');
@@ -101,6 +132,7 @@ async function twoRooms(browser) {
     ok((await A.page.textContent('#partPill')).includes('Part 2 of 2'), 'the HUD says Part 2 of 2');
     ok(Math.abs(await ratio(A.page, '#shared') - 1.6) < 0.01, 'the Runner view is back to 16 x 10');
     ok((await spec.page.$$('.keyset')).length === 0 && (await spec.page.$$('.decoder')).length === 1, 'the Clue Keeper now has croissant clues and the decoder card');
+    ok(maps.every(M => advOf(M).find(a => a.type === 'map').half == null), 'in Part 2 both Mappers see the whole café');
     await shot(A.page, '12-two-part2');
     // end it quickly (bust): the end screen must replay both parts without errors
     const P2 = host.start.room, dbg2 = host.start.debug;

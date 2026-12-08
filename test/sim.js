@@ -123,11 +123,11 @@ async function scenario(n) {
   ok(new Set(runners.map(c => c.idx())).size === runners.length, 'runner indexes are unique');
   const types = {};
   cs.forEach(c => (c.start.role.advisors || []).forEach(a => { types[a.type] = (types[a.type] || 0) + 1; }));
-  if (n >= 2) ok(types.clue >= 1 && types.map >= 1 && types.lookout >= 1, 'every specialist type is covered: ' + JSON.stringify(types));
+  if (n >= 2) ok(types.clue >= 1 && types.map >= 1 && !types.lookout, 'every specialist type is covered, no Lookout: ' + JSON.stringify(types));
   if (n >= 4) {
     const cnt = [0, 0, 0, 0];
     for (let i = 0; i < n; i++) cnt[i % 4]++;
-    ok(types.clue === cnt[1] && types.map === cnt[2] && types.lookout === cnt[3], 'role cycle Runner/Clue/Map/Lookout is respected');
+    ok(types.clue === cnt[1] + cnt[3] && types.map === cnt[2], 'role cycle Runner/Clue/Map/Clue is respected');
   }
   const clueHolders = cs.filter(c => (c.start.role.advisors || []).some(a => a.type === 'clue'));
   ok(clueHolders.every(c => c.start.role.advisors.find(a => a.type === 'clue').statements.length >= 1), 'every clue keeper has at least one clue');
@@ -188,8 +188,8 @@ async function scenario(n) {
     ok(Math.abs(r2.me().x - p0.x) < 0.05 && Math.abs(r2.me().y - p0.y) < 0.05, 'runners move independently');
   }
   ok(runner.last && typeof runner.last.tl === 'number' && runner.last.tl < cs[0].start.timeLimit, 'timer is counting down (' + runner.last.tl + ')');
-  ok(typeof runner.last.pn === 'number' && runner.last.px >= 1, 'radar blip data is sent');
-  ok(Array.isArray(runner.last.cats) && runner.last.cats.length === 1 && runner.last.cats[0].x === runner.last.gx && runner.last.cats[0].pn === runner.last.pn, 'the state lists every cat (1 in Classic)');
+  ok(runner.last.pn === undefined && runner.last.px === undefined, 'no radar blip data is sent');
+  ok(Array.isArray(runner.last.cats) && runner.last.cats.length === 1 && runner.last.cats[0].x === runner.last.gx, 'the state lists every cat (1 in Classic)');
   cs[0].send({ t: 'again' });
   await sleep(200);
   ok(!cs.some(c => c.end), 'round is still running');
@@ -239,8 +239,10 @@ async function clueLeaves(n) {
   R = cs[0].start.room;
   const clueOf = c => (c.start.role.advisors || []).filter(a => a.type === 'clue');
   const keepers = cs.filter(c => clueOf(c).length);
-  const leaver = keepers[keepers.length - 1];
-  const want = keepers.length > 1 ? keepers[0] : cs.find(c => (c.start.role.advisors || []).some(a => a.type === 'map'));
+  // the leaver holds a clue set nobody else has (a 3rd Clue Keeper holds a copy of set 1)
+  const partOf = c => clueOf(c)[0].part;
+  const leaver = keepers.slice().reverse().find(c => keepers.filter(k => partOf(k) === partOf(c)).length === 1);
+  const want = keepers.length > 1 ? keepers.find(c => c !== leaver) : cs.find(c => (c.start.role.advisors || []).some(a => a.type === 'map'));
   const lost = clueOf(leaver).flatMap(a => a.statements);
   const lostSyms = clueOf(leaver).flatMap(a => a.decoder.map(d => d.sym));
   const before = want.starts;
@@ -303,8 +305,8 @@ async function doorFlow() {
   const A = cs.find(c => c.start.role.isRunner && c.idx() === 0);
   const B = cs.find(c => c.start.role.isRunner && c.idx() === 1);
   const clueKeeper = cs.find(c => (c.start.role.advisors || []).some(a => a.type === 'clue'));
-  ok(clueKeeper.start.role.advisors[0].decoder.length === SYMBOLS.length, 'single Clue Keeper holds the full decoder card');
-  const startPing = A.last.pn;
+  const halvesOfCard = cs.flatMap(c => (c.start.role.advisors || []).filter(a => a.type === 'clue').flatMap(a => a.decoder.map(d => d.sym)));
+  ok(cs.filter(c => (c.start.role.advisors || []).some(a => a.type === 'clue')).length === 2 && new Set(halvesOfCard).size === SYMBOLS.length && clueKeeper.start.role.advisors[0].decoder.length < SYMBOLS.length, 'the 2 Clue Keepers each hold half of the decoder card');
   const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
 
   R.notes.forEach((nt, i) => ok(!isBlocked(nt.x, nt.y), 'note ' + (i + 1) + ' spot is free floor'));
@@ -353,7 +355,6 @@ async function doorFlow() {
   ok(!cs.some(c => c.end), 'round is not over while a runner is still inside');
   await tp(B, mat.x, mat.y); await sleep(300);
   ok(cs.every(c => c.end && c.end.win), 'round is won when every runner is out');
-  ok(A.last.pn > startPing, 'radar blip refreshed during the round (pn ' + startPing + ' -> ' + A.last.pn + ')');
   const kinds = new Set(clueKeeper.evs.map(e => e.k));
   ok(['note', 'badcode', 'unlock', 'found', 'out'].every(k => kinds.has(k)), 'game events are sent for notes, codes, the croissant and escapes: ' + [...kinds].join(' '));
 
@@ -395,6 +396,31 @@ async function bust(c, room, truth) {
 }
 
 // Joining while a round runs: you watch it, then you play from the next one. Plus scores over rounds and reactions.
+// The "who is who" intro: nothing moves and the clock stands still until it is over
+async function introFlow() {
+  console.log('\n--- the who-is-who intro ---');
+  const RULES = require('../public/rules.js');
+  const cs = [];
+  for (let i = 0; i < 3; i++) { const c = client('I' + i); cs.push(c); await c.joined(); }
+  cs[0].send({ t: 'start' }); await waitFor(() => cs.every(c => c.start)); // not inGame(): that waits for the first state
+  const tm = RULES.introTiming(3);
+  ok(cs.every(c => c.start.intro > tm.total - 0.5 && c.start.intro <= tm.total), 'everyone is told how long the intro lasts (' + cs[0].start.intro + ' s)');
+  ok(cs[0].start.team.length === 3 && cs[0].start.team.every(t => t.isRunner || t.holds.length), 'the start message names everyone and their job');
+  const runner = cs.find(c => c.start.role.isRunner);
+  runner.send({ t: 'input', dx: 1, dy: 0 }); runner.send({ t: 'interact' });
+  await sleep(1000);
+  ok(!runner.last, 'no game state while the intro plays: nothing moves');
+  await waitFor(() => runner.last && runner.last.rs, (tm.total + 2) * 1000);
+  R = runner.start.room;
+  const p0 = R.starts[0];
+  ok(runner.last.tl > runner.start.timeLimit - 1, 'the clock starts after the intro (' + runner.last.tl + ' of ' + runner.start.timeLimit + ')');
+  await sleep(400);
+  ok(Math.abs(runner.me().x - p0.x) > 0.3, 'after the intro the Runner moves');
+  ok(!runner.evs.length && !runner.last.al, 'Space / E during the intro did nothing');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
 async function lateJoin() {
   console.log('\n--- joining mid-round, scores across rounds, reactions ---');
   // one after the other, so L0 is surely the host (joins on separate sockets can overtake each other)
@@ -509,8 +535,8 @@ async function startTwo(n, label) {
 const walk = async (c, dx, dy, ms) => { c.send({ t: 'input', dx, dy }); await sleep(ms); c.send({ t: 'input', dx: 0, dy: 0 }); await sleep(100); };
 
 async function twoRoomFlow() {
-  console.log('\n--- two rooms: 4 players, the whole round ---');
-  const { cs, A, B, tp, use } = await startTwo(4, 'T');
+  console.log('\n--- two rooms: 6 players, the whole round ---');
+  const { cs, A, B, tp, use } = await startTwo(6, 'T');
   const st = cs[0].start;
   ok(cs.every(c => c.lobby.mode === 'two'), 'everyone sees that the host picked Two rooms');
   ok(st.mode === 'two' && st.part === 1 && R.W === 23 && R.twoRoom, 'Part 1 is a 23 x 10 two-room map: ' + R.title + ' / ' + R.layoutName);
@@ -525,6 +551,9 @@ async function twoRoomFlow() {
   ok(doorSet && JSON.stringify(solveClues(Two.halfRoom(R, 0), doorSet.statements)) === JSON.stringify([keys.door]), 'the exit-room clues point to the middle-door key');
   ok(exitSet && JSON.stringify(solveClues(Two.halfRoom(R, 1), exitSet.statements)) === JSON.stringify([keys.exit]), 'the back-room clues point to the exit key');
   ok(!JSON.stringify(st.team).match(/statements|"digit"/), 'the team board leaks no clues');
+  const maps1 = cs.flatMap(c => (c.start.role.advisors || []).filter(a => a.type === 'map'));
+  ok(maps1.length === 2 && maps1.some(a => a.half === 0) && maps1.some(a => a.half === 1), 'Part 1: one Mapper for each room');
+  ok(cs.filter(c => (c.start.role.advisors || []).some(a => a.type === 'clue')).length === 2, '6 players: 2 Clue Keepers');
 
   // B opens a wrong container in the back room first: alarm, and only the back-room cat hears it
   const wrongB = R.solids.find(s => s.kind === 'cupboard' && s.half === 1 && s.id !== keys.exit);
@@ -563,6 +592,8 @@ async function twoRoomFlow() {
   ok(cs[0].last.cats.length === 1, 'one cat in Part 2');
   const keeper = cs.find(c => (c.start.role.advisors || []).some(a => a.type === 'clue'));
   ok(keeper.start.role.advisors.find(a => a.type === 'clue').statements.length >= 1 && keeper.start.role.advisors.find(a => a.type === 'clue').decoder.length >= 3, 'in Part 2 the Clue Keeper gets croissant clues and the decoder card');
+  const maps2 = cs.flatMap(c => (c.start.role.advisors || []).filter(a => a.type === 'map'));
+  ok(maps2.length === 2 && maps2.every(a => a.half == null), 'Part 2: both Mappers see the whole café');
   const dbg = st2.debug;
   for (let i = 0; i < 3; i++) { await tp(A, R.notes[i].x, R.notes[i].y); await use(A); }
   const pad2 = standAtKeypad(); await tp(A, pad2.x, pad2.y); await use(A);
@@ -586,7 +617,12 @@ async function twoRoomFlow() {
 
 async function twoRoomRules() {
   console.log('\n--- two rooms: the middle door and the cats ---');
-  const { cs, A, B, tp, use } = await startTwo(3, 'U');
+  const { cs, A, B, tp, use } = await startTwo(5, 'U');
+  const roles = cs.map(c => c.start.role);
+  ok(roles.filter(r => r.isRunner).length === 2 && roles.filter(r => r.advisors.some(a => a.type === 'clue')).length === 1, '5 players: 2 Runners and 1 Clue Keeper');
+  const halves = roles.flatMap(r => r.advisors.filter(a => a.type === 'map').map(a => a.half)).sort();
+  ok(JSON.stringify(halves) === '[0,1]', '5 players: an exit-room Mapper and a back-room Mapper');
+  ok(cs[0].start.team.filter(t => t.holds.some(h => h.type === 'map')).map(t => t.holds.find(h => h.type === 'map').half).sort().join() === '0,1', 'the team board says which room each Mapper has');
   const keys = cs[0].start.debug.keys;
   const towardDoor = i => (R.halves[i].x0 > R.middle ? -1 : 1);
   let ds = doorSide(1); await tp(B, ds.x, ds.y);
@@ -622,18 +658,35 @@ async function twoRoomRules() {
   await sleep(200);
 }
 
+// Two rooms: a room Mapper leaves, so the other Mapper gets that room too
+async function mapperLeaves() {
+  console.log('\n--- two rooms: a Mapper leaves ---');
+  const { cs } = await startTwo(5, 'M');
+  const mapOf = c => (c.start.role.advisors || []).filter(a => a.type === 'map');
+  const mappers = cs.filter(c => mapOf(c).length);
+  const leaver = mappers.find(c => mapOf(c)[0].half === 1), want = mappers.find(c => c !== leaver);
+  const before = want.starts;
+  leaver.ws.close();
+  await waitFor(() => want.starts > before, (R.clueHandover + 3) * 1000);
+  ok(mapOf(want).map(a => a.half).sort().join() === '0,1', 'the other Mapper now sees both rooms');
+  ok(cs.some(c => c !== leaver && c.toasts.some(t => t.includes('the map of the back room'))), 'everybody is told who has the map now');
+  cs.forEach(c => { try { c.ws.close(); } catch (e) {} });
+  await sleep(200);
+}
+
 async function twoRoomFallback() {
-  console.log('\n--- two rooms needs 3 players ---');
+  console.log('\n--- two rooms needs 5 players ---');
   const cs = [];
-  for (let i = 0; i < 2; i++) { const c = client('V' + i); cs.push(c); await c.joined(); }
+  for (let i = 0; i < 4; i++) { const c = client('V' + i); cs.push(c); await c.joined(); }
   cs[0].send({ t: 'mode', mode: 'two' });
   await waitFor(() => cs[1].lobby && cs[1].lobby.mode === 'two');
   cs[0].send({ t: 'start' });
   await waitFor(() => cs.every(inGame));
-  ok(cs[0].start.mode === 'classic' && !cs[0].start.room.twoRoom, 'with 2 players the round is Classic');
-  ok(cs.some(c => c.toasts.some(t => t.includes('needs 3 players'))), 'and everyone is told why');
+  ok(cs[0].start.mode === 'classic' && !cs[0].start.room.twoRoom, 'with 4 players the round is Classic');
+  ok(cs.some(c => c.toasts.some(t => t.includes('needs 5 players'))), 'and everyone is told why');
   cs[1].send({ t: 'mode', mode: 'classic' }); await sleep(200);
   ok(cs[0].lobby.mode === 'two', 'only the host can change the mode');
+  // wait for the round to be ended by the host leaving is not needed: the server is restarted per test
   cs.forEach(c => c.ws.close());
   await sleep(200);
 }
@@ -863,7 +916,7 @@ function unitTests() {
   ok(missing.length === 0, 'every #id the page script uses exists in the page' + (missing.length ? ': ' + missing.join(', ') : ''));
   for (const f of ['room.js', 'rules.js', 'render.js', 'sound.js']) ok(html.includes('<script src="' + f + '">'), 'the page loads ' + f);
   const D = require('../public/render.js');
-  ok(['drawShared', 'drawMap', 'drawLookout', 'drawReplay'].every(k => typeof D[k] === 'function'), 'the renderer has every view');
+  ok(['drawShared', 'drawMap', 'drawReplay'].every(k => typeof D[k] === 'function') && !D.drawLookout, 'the renderer has every view (and no Lookout view)');
   D.setRoom(Object.assign({}, Rooms.getRoom('kitchen', 0), { W: 23 }));
   ok(typeof D.size === 'function' && D.size().W === 23 * D.T && D.W === 23 * D.T, 'the renderer follows the room width');
   D.setRoom(Rooms.getRoom('kitchen', 0));
@@ -928,6 +981,7 @@ function unitTests() {
     for (const n of [1, 2, 3, 4, 5, 6, 9, 11, 15]) await run(n, {});
     await run(carrierFlow, {});
     await run(lateJoin, {});
+    await run(introFlow, { CCH_INTRO: '1' });
     await run(swapFlow, {});
     await run(() => clueLeaves(3), {});
     await run(() => clueLeaves(6), {});
@@ -935,6 +989,7 @@ function unitTests() {
     await run(twoRoomFallback, {});
     await run(twoRoomRules, {});
     await run(twoRoomFlow, {});
+    await run(mapperLeaves, {});
     // the whole door flow in every single layout of every room
     const only = quick ? Rooms.LIST.filter((_, i) => i % 5 === 0) : Rooms.LIST;
     for (const r of only) {

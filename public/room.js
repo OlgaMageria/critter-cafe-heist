@@ -72,8 +72,6 @@
     twoRoomCat: { range: 3.6, half: 0.58, touchPenalty: 30 },
     // the whole Two-rooms round (both parts) has one timer
     twoRoomTime: 300,
-    // Lookout "radar": the cat only shows up as a fuzzy blip that refreshes every few seconds
-    radar: { every: 4, jitter: 0.8, fade: 3.6 },
     // Opening a wrong container: alarm penalty, and the guard goes on alert for a while
     wrongPenalty: 25,
     alertSeconds: 8,

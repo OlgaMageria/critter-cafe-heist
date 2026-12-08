@@ -13,6 +13,9 @@ const { makeDoor } = require('./door.js');
 const RULES = require('./public/rules.js');
 const Score = require('./scoring.js');
 const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + code peek allowed
+// the "who is who" intro before every round. Tests skip it (test mode, or the server loaded as a module)
+// unless they set CCH_INTRO=1.
+const INTRO = (require.main === module && !DEBUG) || process.env.CCH_INTRO === '1';
 let catSees = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode (tests can switch it with {t:'see'})
 
 const PORT = process.env.PORT || 3000;
@@ -45,7 +48,7 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 
 // ---------- helpers ----------
 const AVATARS = ['🐭', '🐹', '🐰', '🦊', '🐼', '🐨', '🐸', '🐵', '🐧', '🦝', '🐻', '🐯'];
-const TYPES = ['clue', 'map', 'lookout'];
+const TWO_MIN = 5; // Two rooms: 2 Runners, a Clue Keeper and a Mapper for each room
 const REACTS = ['👏', '😱', '😂', '🙀', '❤️', '🔥'];
 // guard modes, as sent to the browsers
 const GM = { patrol: 0, chase: 1, investigate: 2, search: 3, return: 4, sit: 5 };
@@ -98,10 +101,12 @@ function broadcastLobby() {
 // 1-3 players: one Runner. 4+ players: one Runner per 4 players (rounded up).
 const runnerCount = n => (n <= 3 ? 1 : Math.ceil(n / 4));
 
+// Nobody but the Runners sees the cat: it only shows up when it walks into a Runner's flashlight.
 // 1 player: solo test. 2-3 players: one Runner, the rest share the specialist jobs.
-// 4+ players: roles cycle Runner, Clue Keeper, Mapper, Lookout, Runner, Clue Keeper, ...
+// 4+ players: roles cycle Runner, Clue Keeper, Mapper, Clue Keeper, Runner, ...
 // so the 5th player is a second Runner, the 9th a third, and so on.
-// Two rooms (two = true, 3+ players): always 2 Runners; the rest share or cycle the specialist jobs.
+// Two rooms (two = true, TWO_MIN+ players): always 2 Runners; the rest cycle Clue Keeper,
+// exit-room Mapper, back-room Mapper. In Part 1 each Mapper sees only their own room.
 // content: { clues, decoder } (Classic, and Part 2 of Two rooms) or { keySets } (Part 1 of Two rooms)
 function assign(order, rot, content, two) {
   const clues = content.clues || [], decoder = content.decoder || [], keySets = content.keySets;
@@ -115,25 +120,23 @@ function assign(order, rot, content, two) {
   if (two) {
     runners.push(ring[0], ring[1]);
     const rest = ring.slice(2);
-    if (rest.length === 1) types.set(rest[0].id, ['clue', 'map', 'lookout']);
-    else if (rest.length === 2) { types.set(rest[0].id, ['clue']); types.set(rest[1].id, ['map', 'lookout']); }
-    else rest.forEach((p, i) => types.set(p.id, [TYPES[i % 3]]));
+    rest.forEach((p, i) => types.set(p.id, [i % 3 === 0 ? 'clue' : 'map']));
   } else if (n <= 3) {
     runners.push(ring[0]);
     const adv = ring.slice(1);
-    if (n === 1) types.set(ring[0].id, ['clue', 'map', 'lookout']); // solo test mode
-    else if (adv.length === 1) types.set(adv[0].id, ['clue', 'map', 'lookout']);
-    else { types.set(adv[0].id, ['clue']); types.set(adv[1].id, ['map', 'lookout']); }
+    if (n === 1) types.set(ring[0].id, ['clue', 'map']); // solo test mode
+    else if (adv.length === 1) types.set(adv[0].id, ['clue', 'map']);
+    else { types.set(adv[0].id, ['clue']); types.set(adv[1].id, ['map']); }
   } else {
     ring.forEach((p, i) => {
       const slot = i % 4;
       if (slot === 0) runners.push(p);
-      else types.set(p.id, [TYPES[slot - 1]]);
+      else types.set(p.id, [slot === 2 ? 'map' : 'clue']);
     });
   }
   const runnerIds = runners.map(p => p.id);
 
-  const holders = { clue: [], map: [], lookout: [] };
+  const holders = { clue: [], map: [] };
   for (const p of order) for (const t of (types.get(p.id) || [])) holders[t].push(p.id);
 
   const labelable = R.solids.filter(s => s.kind !== 'cupboard').map(s => s.id);
@@ -161,13 +164,15 @@ function assign(order, rot, content, two) {
         const dpart = j % dp;
         const dec = decoder.filter((_, i) => i % dp === dpart);
         role.advisors.push({ type: 'clue', parts: cp, part: cpart, statements: st, decoder: dec, decParts: dp, decPart: dpart });
-      } else if (t === 'map') {
+      } else if (keySets) {
+        // Part 1 of Two rooms: Mapper 1 sees the exit room, Mapper 2 the back room, a 3rd the exit room again, ...
+        // (a lone Mapper, only in tests and solo play, sees both rooms)
+        const a = { type: 'map', parts: 1, part: 0, labelIds: labelable };
+        if (k > 1) a.half = j % 2;
+        role.advisors.push(a);
+      } else {
         // every Mapper sees every label: with a big team there is enough talking already
         role.advisors.push({ type: 'map', parts: 1, part: 0, labelIds: labelable });
-      } else {
-        const showRoute = k === 1 || j % 2 === 0;
-        const showLive = k === 1 || j % 2 === 1;
-        role.advisors.push({ type: 'lookout', showRoute, showLive, route: showRoute ? R.route : null, routes: showRoute ? catRoutes() : null });
       }
     }
     roles.set(p.id, role);
@@ -175,13 +180,10 @@ function assign(order, rot, content, two) {
   return { runnerIds, roles };
 }
 
-// every cat's patrol route (Classic: one; Part 1 of Two rooms: one per room)
-const catRoutes = () => (R.twoRoom ? R.halves.map(h => h.route) : [R.route]);
-
 // what a specialist holds, without the secrets: shown to the whole team
 function holding(a) {
   if (a.type === 'clue') return { type: 'clue', part: a.part, parts: a.parts, syms: a.decoder.map(d => d.sym), rooms: a.keySets ? a.keySets.map(k => k.room) : undefined };
-  if (a.type === 'lookout') return { type: 'lookout', route: a.showRoute, radar: a.showLive };
+  if (a.type === 'map' && a.half != null) return { type: 'map', half: a.half };
   return { type: a.type };
 }
 
@@ -263,7 +265,6 @@ function makeGuard(route, routeLoop, idx, zone) {
   return {
     x: gx, y: gy, next, dir, pause: 1.5, scanT: 0, base, ang: base, alert: 0, mode: 'patrol', calm: 0,
     route, routeLoop, zone,
-    ping: { n: 1, x: gx, y: gy, t: 0 } // the Lookout's radar blip
   };
 }
 
@@ -271,7 +272,7 @@ function startGame() {
   const order = [...players.values()].filter(p => p.connected);
   if (!order.length) return;
   roundNo++;
-  if (mode === 'two' && order.length >= 3) return startTwo(order);
+  if (mode === 'two' && order.length >= TWO_MIN) return startTwo(order);
   const tooFew = mode === 'two';
   // a random room + layout for every round
   if (DEBUG && process.env.CCH_ROOM) { const [k, i] = process.env.CCH_ROOM.split(':'); R = Rooms.getRoom(k, +i); } // test mode: force a layout
@@ -315,11 +316,12 @@ function startGame() {
     doorCool: 0
   };
   game.timeLeft = game.timeLimit;
+  game.intro = INTRO ? RULES.introTiming(game.team.length).total : 0;
   phase = 'playing';
   lastEnd = null;
   broadcastLobby();
   for (const p of players.values()) if (p.connected) sendStart(p);
-  if (tooFew) toast('🚪 Two rooms needs 3 players, so this round is Classic.');
+  if (tooFew) toast(`🚪 Two rooms needs ${TWO_MIN} players, so this round is Classic.`);
 }
 
 const teamOf = (order, runnerIds, roles) => order.map(p => ({
@@ -364,6 +366,7 @@ function startTwo(order) {
     op: {}, cro: false, doorCool: 0
   };
   game.timeLeft = game.timeLimit;
+  game.intro = INTRO ? RULES.introTiming(game.team.length).total : 0;
   phase = 'playing';
   lastEnd = null;
   broadcastLobby();
@@ -383,8 +386,11 @@ function startPart2() {
   if (!clues) { truth = pick(cupboards).id; clues = ['It is NOT the ' + cupboards.find(c => c.id !== truth).name.toLowerCase() + ' ' + R.noun + '.']; }
   const door = makeDoor();
   const labelable = R.solids.filter(s => s.kind !== 'cupboard').map(s => s.id);
-  // same jobs as in Part 1 (including hand-overs): only what they hold changes
+  // same jobs as in Part 1 (including hand-overs): only what they hold changes.
+  // Both room Mappers now see the whole café (someone who took over a second room keeps one map).
   for (const role of g.roles.values()) {
+    const maps = (role.advisors || []).filter(a => a.type === 'map');
+    if (maps.length > 1) role.advisors = role.advisors.filter(a => a.type !== 'map' || a === maps[0]);
     for (const a of role.advisors || []) {
       if (a.type === 'clue') {
         const cp = Math.min(a.parts, clues.length);
@@ -393,8 +399,7 @@ function startPart2() {
         a.decoder = door.decoder.filter((_, i) => i % a.parts === a.part);
         a.decParts = a.parts; a.decPart = a.part;
         delete a.keySets;
-      } else if (a.type === 'map') a.labelIds = labelable;
-      else if (a.type === 'lookout') { a.route = a.showRoute ? R.route : null; a.routes = a.showRoute ? [R.route] : null; }
+      } else if (a.type === 'map') { a.labelIds = labelable; delete a.half; }
     }
   }
   for (const t of g.team) { const r = g.roles.get(t.id); if (r) t.holds = (r.advisors || []).map(holding); }
@@ -425,7 +430,8 @@ function sendStart(p) {
     t: 'start', round: roundNo, title: R.title, room: R, timeLimit: game.timeLimit,
     mode: game.mode, part: game.part, tl: r2(game.timeLeft), al: r2(game.alarm),
     runners: runnersInfo(),
-    role, team: game.team
+    role, team: game.team,
+    intro: r2(game.intro || 0) // seconds of the "who is who" intro still to go (0: the round is on)
   };
   if (DEBUG) msg.debug = game.part === 1 ? { keys: game.keys } : { code: game.code, truth: game.truth, decoder: game.door.decoder, noteSyms: game.door.noteSyms };
   send(p, msg);
@@ -720,6 +726,8 @@ function catLooks(gd, alert, dt) {
 
 function update(dt) {
   const g = game;
+  // the "who is who" intro: nothing moves and the clock stands still
+  if (g.intro > 0) { g.intro = Math.max(0, g.intro - dt); return; }
   // runner movement
   for (const rn of g.runners) {
     if (rn.out) continue;
@@ -771,18 +779,6 @@ function update(dt) {
   g.doorCool = Math.max(0, g.doorCool - dt);
   g.keyCool = Math.max(0, g.keyCool - dt);
 
-  // radar blip for the Lookout: a fuzzy copy of each cat's position, refreshed every few seconds
-  for (const gd of g.guards) {
-    const ping = gd.ping;
-    ping.t += dt;
-    if (ping.t >= R.radar.every) {
-      ping.t = 0; ping.n++;
-      const j = R.radar.jitter;
-      ping.x = Math.max(gd.zone.x0, Math.min(gd.zone.x1 + 1, gd.x + (Math.random() * 2 - 1) * j));
-      ping.y = Math.max(1, Math.min(R.H - 1, gd.y + (Math.random() * 2 - 1) * j));
-    }
-  }
-
   // Part 1 of Two rooms: the exit opens with the exit key; once both Runners are out, Part 2 starts
   if (g.part === 1) {
     for (const rn of g.runners) {
@@ -832,11 +828,9 @@ function update(dt) {
     }),
     // cat 0 (Classic: the only cat) keeps its old fields; cats lists every cat
     gx: r2(gd.x), gy: r2(gd.y), gm: GM[gd.mode], gw: watched && !seenCount ? 1 : 0,
-    pn: gd.ping.n, px: r2(gd.ping.x), py: r2(gd.ping.y),
     cats: g.guards.map((c, i) => ({
       x: r2(c.x), y: r2(c.y), m: GM[c.mode], a: alerts[i] ? 1 : 0,
-      w: c.mode !== 'chase' && g.runners.some(rn => (rn.watchBy.get(c) || 0) > 0) ? 1 : 0,
-      pn: c.ping.n, px: r2(c.ping.x), py: r2(c.ping.y)
+      w: c.mode !== 'chase' && g.runners.some(rn => (rn.watchBy.get(c) || 0) > 0) ? 1 : 0
     })),
     al: r2(g.alarm), tl: r2(g.timeLeft), seen: seenCount ? 1 : 0, gs: gd.mode === 'sit' ? 1 : 0,
     cro: g.cro ? 1 : 0, car: g.carrier, ag: alerts[0] ? 1 : 0, op: g.op,
@@ -881,22 +875,33 @@ function swapRunner(idx, toId) {
 // Mapper, else to anybody else in the round who is not a Runner. The leaver keeps theirs, in case they come back.
 // Returns false while there is nobody to take them (it is tried again on the next tick).
 function handOverClues(leaver) {
-  const clues = ((game.roles.get(leaver.id) || {}).advisors || []).filter(a => a.type === 'clue');
-  if (!clues.length) return true;
+  const mine = (game.roles.get(leaver.id) || {}).advisors || [];
+  const clues = mine.filter(a => a.type === 'clue');
+  // Two rooms, Part 1: a Mapper's room goes to another Mapper, unless someone still connected sees it already
+  const maps = mine.filter(a => a.type === 'map' && a.half != null);
+  if (!clues.length && !maps.length) return true;
   const has = (t, type) => ((game.roles.get(t.id) || {}).advisors || []).some(a => a.type === type);
   const free = game.team.filter(t => t.id !== leaver.id && !t.isRunner && players.get(t.id) && players.get(t.id).connected);
-  const to = free.find(t => has(t, 'clue')) || free.find(t => has(t, 'map')) || free[0];
-  if (!to) return false;
-  const role = game.roles.get(to.id);
-  const fresh = clues.filter(a => !role.advisors.some(b => b.type === 'clue' && b.part === a.part && b.parts === a.parts));
-  if (!fresh.length) return true; // they already hold the same clue set
-  role.advisors.push(...fresh.map(a => Object.assign({}, a)));
-  to.types = [...new Set(role.advisors.map(a => a.type))];
-  to.holds = role.advisors.map(holding);
-  const np = players.get(to.id);
-  toast(`📜 ${leaver.name} left, so ${np.name} now holds their clues and decoder card.`);
-  sendStart(np);
-  for (const p of players.values()) if (p.id !== to.id) send(p, { t: 'roster', runners: runnersInfo(), team: game.team });
+  const sees = (t, half) => ((game.roles.get(t.id) || {}).advisors || []).some(b => b.type === 'map' && (b.half == null || b.half === half));
+  const moves = [];
+  if (clues.length) moves.push({ to: free.find(t => has(t, 'clue')) || free.find(t => has(t, 'map')) || free[0], list: clues, what: 'their clues and decoder card' });
+  for (const a of maps) {
+    if (free.some(t => sees(t, a.half))) continue;
+    moves.push({ to: free.find(t => has(t, 'map')) || free[0], list: [a], what: 'the map of the ' + (a.half === 0 ? 'exit' : 'back') + ' room' });
+  }
+  if (moves.some(m => !m.to)) return false;
+  for (const m of moves) {
+    const role = game.roles.get(m.to.id);
+    const fresh = m.list.filter(a => !role.advisors.some(b => b.type === a.type && (a.type === 'clue' ? b.part === a.part && b.parts === a.parts : b.half === a.half)));
+    if (!fresh.length) continue; // they already hold the same thing
+    role.advisors.push(...fresh.map(a => Object.assign({}, a)));
+    m.to.types = [...new Set(role.advisors.map(a => a.type))];
+    m.to.holds = role.advisors.map(holding);
+    const np = players.get(m.to.id);
+    toast(`${m.list[0].type === 'clue' ? '📜' : '🗺️'} ${leaver.name} left, so ${np.name} now holds ${m.what}.`);
+    sendStart(np);
+  }
+  if (moves.length) for (const p of players.values()) send(p, { t: 'roster', runners: runnersInfo(), team: game.team });
   return true;
 }
 
@@ -1018,13 +1023,13 @@ wss.on('connection', ws => {
         }
         break;
       case 'interact':
-        if (phase === 'playing' && game) {
+        if (phase === 'playing' && game && !(game.intro > 0)) {
           const rn = runnerOf(me.id);
           if (rn) doInteract(rn, game.runners.indexOf(rn));
         }
         break;
       case 'code':
-        if (phase === 'playing' && game) {
+        if (phase === 'playing' && game && !(game.intro > 0)) {
           const rn = runnerOf(me.id);
           if (rn) tryCode(rn, m.code);
         }

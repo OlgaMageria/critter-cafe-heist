@@ -76,6 +76,23 @@ canvas{width:100%;height:auto;display:block;border-radius:14px;border:3px solid 
   background:#fff;border:3px solid var(--ink);border-radius:16px;padding:10px 18px;font-weight:600;font-size:18px;
   box-shadow:0 5px 0 rgba(74,51,40,.3);transition:all .25s;max-width:92vw;text-align:center}
 #toast.show{opacity:1;transform:translate(-50%,0)}
+/* "who is who" intro: every player fades in from nowhere, name first, then their role */
+.intro{position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;padding:20px;
+  background:radial-gradient(ellipse at center,rgba(46,30,78,.97),rgba(22,14,40,.99));color:#fff6e6;transition:opacity .35s}
+.intro.out{opacity:0;pointer-events:none}
+.intro .ibox{width:min(640px,100%);text-align:center}
+.intro h2{margin:0 0 4px;font-size:30px;color:#ffe9a8}
+.intro .isub{margin:0 0 18px;color:#cbbbe8;font-size:16px}
+.intro ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;column-gap:22px;row-gap:8px;align-items:center}
+.intro li{display:contents}
+.intro .iname{justify-self:end;font-size:24px;font-weight:600}
+.intro .iname em{font-style:normal;font-size:15px;color:#ffb3c6;margin-left:6px}
+.intro .irole{justify-self:start;font-size:21px;font-weight:600;color:#ffe9a8}
+.intro .iname,.intro .irole,.intro .igo{opacity:0;animation:introIn .6s ease-out forwards}
+.intro .me{color:#ffb3c6}
+.intro .igo{margin-top:22px;font-size:34px;font-weight:700;color:#a8e6cf}
+@keyframes introIn{from{opacity:0;filter:blur(10px);transform:scale(.92)}to{opacity:1;filter:none;transform:none}}
+@media (max-width:560px){.intro .iname{font-size:19px}.intro .irole{font-size:16px}.intro h2{font-size:24px}}
 .overlay{position:fixed;inset:0;background:rgba(74,51,40,.45);display:flex;align-items:center;justify-content:center;z-index:30;padding:16px}
 .overlay .card{max-width:480px;text-align:center}
 .overlay h2{font-size:34px;margin:0 0 6px}
@@ -220,7 +237,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     <ul class="rules">
       <li>One player is the <b>Runner</b> and sneaks around as their chosen animal. Everyone else is a specialist with a <b>private screen</b>. With 5 or more players, the 5th (and 9th, 13th) player is a <b>Runner</b> too. The more Runners, the sleepier the guard cat.</li>
       <li>📜 <b>Clue Keeper</b> has clues about which of the 6 colored containers (cupboards, cabinets or crates) hides the golden croissant (wrong guesses make noise!) and a decoder card for the door code.</li>
-      <li>🗺️ <b>Mapper</b> sees the whole kitchen. 🔭 <b>Lookout</b> sees the guard cat only as a fuzzy radar blip plus its patrol route.</li>
+      <li>🗺️ <b>Mapper</b> sees the whole room and where the Runners are. Nobody but the Runners sees the cat, and only when it walks into their flashlight. In Two rooms each room has its own Mapper.</li>
       <li>🙀 The guard cat patrols the room. If it spots a Runner it chases them, and only its touch raises the alarm. Hide in a 📦 box! Noise (a wrong container or code) makes it come and look.</li>
       <li>🚪 The exit has a 🔢 keypad lock. Three sticky notes 📝 hide the code as symbols: the Runner reads them, the Clue Keeper decodes them.</li>
       <li>🎲 Every round is a <b>random room</b> (the Kitchen, the Back Office or the Storeroom) with a <b>random layout</b>, so nobody can learn the map by heart.</li>
@@ -262,6 +279,15 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
 
 <div id="toast"></div>
 <div id="conn" class="hidden">Reconnecting…</div>
+
+<div id="introOverlay" class="intro hidden" aria-live="polite">
+  <div class="ibox">
+    <h2 id="introTitle">Who is who</h2>
+    <p class="isub" id="introSub"></p>
+    <ul id="introList"></ul>
+    <div class="igo" id="introGo"></div>
+  </div>
+</div>
 
 <div id="endOverlay" class="overlay hidden">
   <div class="card endcard">
@@ -319,7 +345,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   const R = window.ROOM, D = window.RENDER, RULES = window.RULES, SFX = window.SFX;
   const $ = s => document.querySelector(s);
   const AVATARS = ['🐭','🐹','🐰','🦊','🐼','🐨','🐸','🐵','🐧','🦝','🐻','🐯'];
-  const TYPE_LABEL = { clue: '📜 Clue Keeper', map: '🗺️ Mapper', lookout: '🔭 Lookout' };
+  const TYPE_LABEL = { clue: '📜 Clue Keeper', map: '🗺️ Mapper' };
   const REACTS = ['👏', '😱', '😂', '🙀', '❤️', '🔥'];
   // what each game event looks like on the map (the sound has the same name)
   const FX = { note: '📝', found: '🥐', wrong: '💥', badcode: '🚫', unlock: '🔓', out: '🚪', spotted: '‼️', lost: '❓', pounce: '💥', key: '🔑', mdoor: '🚪', part2: '🎉' };
@@ -336,7 +362,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
 
   // ----- state -----
   let ws = null, joined = false, screen = 'join';
-  let lobby = null, me = null, runnersInfo = [], myIdx = -1, ended = false, lastPn = -1, noun = 'cupboard';
+  let lobby = null, me = null, runnersInfo = [], myIdx = -1, ended = false, noun = 'cupboard';
   let S = null, V = null, panels = [];
   let part = 0, twoMode = false; // Two rooms: part 1 (two rooms, keys) or 2 (the café); Classic: 0
   let fxList = [], endMsg = null, rp = null;
@@ -355,6 +381,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   }
   function show(name) {
     screen = name;
+    if (name !== 'game') hideIntro(true);
     ['join', 'lobby', 'game'].forEach(n => $('#' + n).classList.toggle('hidden', n !== name));
   }
 
@@ -413,7 +440,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       case 's': onState(m); break;
       case 'toast': toast(m.text); break;
       case 'keypad': onKeypad(m); break;
-      case 'end': showEnd(m); break;
+      case 'end': hideIntro(true); showEnd(m); break;
       case 'ev': onEv(m); break;
       case 'roster': onRoster(m); break;
       case 'react': onReact(m); break;
@@ -456,10 +483,11 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     const two = lobby.mode === 'two';
     $('#modeClassic').classList.toggle('sel', !two);
     $('#modeTwo').classList.toggle('sel', two);
-    $('#modeTwo').disabled = n < 3;
-    $('#modeTwo').title = n < 3 ? 'Two rooms needs at least 3 players' : '';
+    const TWO_MIN = 5;
+    $('#modeTwo').disabled = n < TWO_MIN;
+    $('#modeTwo').title = n < TWO_MIN ? 'Two rooms needs at least ' + TWO_MIN + ' players: 2 Runners, a Clue Keeper and a Mapper for each room' : '';
     $('#modeNote').textContent = two
-      ? '🚪🚪 Mode: Two rooms. Two Runners, each in their own room, find two keys and help each other out. Then the café: find the 🥐 and crack the code.' + (n < 3 ? ' (Needs 3 players: with fewer the round is Classic.)' : '')
+      ? '🚪🚪 Mode: Two rooms. Two Runners, each in their own room, find two keys and help each other out. Each room has its own Mapper. Then the café: find the 🥐 and crack the code.' + (n < TWO_MIN ? ' (Needs ' + TWO_MIN + ' players: with fewer the round is Classic.)' : '')
       : '🥐 Mode: Classic. One room, find the croissant and crack the door code.';
     $('#soloNote').textContent = (n === 1 ? 'Solo test mode: you play the Runner and also see every specialist screen.' : n + ' players ready. Roles are handed out automatically.')
       + (n >= (lobby.max || 15) ? ' The crew is full (' + lobby.max + ' max).' : '');
@@ -501,11 +529,11 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   // ----- game setup -----
   function clearInputs() { keys.clear(); lastDx = 0; lastDy = 0; }
   function setupGame(m) {
-    if (m.room) D.setRoom(m.room);
+    if (m.room) { D.setRoom(m.room); gameRoom = m.room; }
     setupCanvas(sharedCanvas); // the room size can change from round to round (Classic 16 x 10, Two rooms 23 x 10)
     noun = (m.room && m.room.noun) || 'cupboard';
     $('#roomPill').textContent = '📍 ' + ((m.room && m.room.title) || '') + (m.room && m.room.layoutName ? ' · ' + m.room.layoutName : '');
-    me = m.role; runnersInfo = m.runners || []; ended = false; S = null; V = null; croAt = null; lastPn = -1;
+    me = m.role; runnersInfo = m.runners || []; ended = false; S = null; V = null; croAt = null;
     part = m.part || 0; twoMode = m.mode === 'two';
     const pp = $('#partPill');
     pp.classList.toggle('hidden', !part);
@@ -597,23 +625,18 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
             card.appendChild(dn);
           }
         }
-      } else {
+      } else if (a.type === 'map') {
         card.className = 'card';
         const h = document.createElement('h3');
         const cv = document.createElement('canvas');
         const note = document.createElement('p'); note.className = 'note';
-        if (a.type === 'map') {
-          h.textContent = '🗺️ Mapper' + (a.parts > 1 ? ` (map set ${a.part + 1} of ${a.parts})` : '');
-          note.textContent = part === 1
-            ? "You see both rooms, the middle door and where the Runners are. You don't know which " + noun + "s hide the keys."
-            : "You see the whole room, where the Runners are, the three 📝 sticky notes and the 🔢 door keypad. You don't know which " + noun + " is the right one." + (a.parts > 1 ? ' ❓ marks things another Mapper can name.' : '');
-        } else {
-          h.textContent = '🔭 Lookout';
-          note.textContent = (part === 1 ? 'Two rooms, two cats: each cat stays in its own room. ' : '')
-            + (a.showRoute ? 'Pink loop = the guard cat\'s patrol route, numbered, with how long it waits at each stop. ' : '')
-            + (a.showLive ? 'Radar: the cat is a fuzzy 🐾 blip that refreshes every few seconds and then fades; the dotted circle is where it was last time. No view cone: it looks the way it walks and scans left and right when it stops. ' : '')
-            + "You don't know where the Runners are. Warn them!";
-        }
+        const roomName = a.half === 0 ? 'exit room' : 'back room';
+        h.textContent = '🗺️ Mapper' + (a.half != null ? ': the ' + roomName : '') + (a.parts > 1 ? ` (map set ${a.part + 1} of ${a.parts})` : '');
+        note.textContent = part === 1
+          ? (a.half != null
+            ? "You only see the " + roomName + " (" + (a.half === 0 ? exitSide : backSide) + ") and the Runner in it. Another Mapper has the other room. You don't know which " + noun + " hides the key, and you never see the cat."
+            : "You see both rooms, the middle door and where the Runners are. You don't know which " + noun + "s hide the keys, and you never see the cat.")
+          : "You see the whole room, where the Runners are, the three 📝 sticky notes and the 🔢 door keypad. You don't know which " + noun + " is the right one, and you never see the cat." + (a.parts > 1 ? ' ❓ marks things another Mapper can name.' : '');
         card.append(h, cv, note);
         panels.push({ type: a.type, data: a, ctx: setupCanvas(cv) });
       }
@@ -627,7 +650,58 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     renderBoard();
     renderDrop();
     show('game');
-    SFX.play('start');
+    if (m.intro > 0) playIntro(m);
+    else { hideIntro(true); SFX.play('start'); }
+  }
+
+  // ----- "who is who" intro: everyone sees every player appear, name first, then their role -----
+  var introEnd = 0, introTimers = []; // var: show() can run before this line
+  const introOn = () => performance.now() < introEnd;
+  function hideIntro(now) {
+    introTimers.forEach(clearTimeout); introTimers = [];
+    introEnd = 0;
+    const o = $('#introOverlay');
+    if (now) { o.classList.add('hidden'); o.classList.remove('out'); return; }
+    o.classList.add('out');
+    introTimers.push(setTimeout(() => { o.classList.add('hidden'); o.classList.remove('out'); }, 380));
+  }
+  function introRole(t, many, two) {
+    const parts = [];
+    if (t.isRunner) parts.push('🏃 ' + (two ? (t.runnerIndex === 0 ? 'Runner A · exit room' : 'Runner B · back room') : 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '')));
+    (t.holds || []).forEach(h => {
+      if (h.type === 'clue') parts.push('📜 Clue Keeper' + (h.rooms && h.rooms.length === 1 ? ' · ' + h.rooms[0] + ' room' : h.parts > 1 ? ' · set ' + (h.part + 1) + ' of ' + h.parts : ''));
+      else if (h.type === 'map') parts.push('🗺️ Mapper' + (h.half === 0 ? ' · exit room' : h.half === 1 ? ' · back room' : ''));
+    });
+    return parts.join(' + ') || '👀 Watching';
+  }
+  function playIntro(m) {
+    hideIntro(true);
+    const team = (m.team || []).slice();
+    const rank = t => (t.isRunner ? t.runnerIndex : 100 + (t.types.includes('clue') ? 0 : 50));
+    team.sort((a, b) => rank(a) - rank(b));
+    const tm = RULES.introTiming(team.length);
+    const elapsed = Math.max(0, tm.total - m.intro); // joined late (or reloaded): catch up instantly
+    introEnd = performance.now() + m.intro * 1000;
+    const two = m.mode === 'two' && part === 1, many = team.filter(t => t.isRunner).length > 1;
+    $('#introTitle').textContent = (m.round ? 'Round ' + m.round + ' · ' : '') + 'Who is who';
+    $('#introSub').textContent = two ? '🚪🚪 Two rooms' : '🥐 ' + ((m.room && m.room.title) || 'Classic');
+    const list = $('#introList'); list.innerHTML = '';
+    const at = (el, t) => { el.style.animationDelay = (t - elapsed).toFixed(2) + 's'; };
+    team.forEach((t, i) => {
+      const li = document.createElement('li');
+      const nm = document.createElement('span'); nm.className = 'iname' + (lobby && t.id === lobby.you ? ' me' : '');
+      nm.textContent = t.avatar + ' ' + t.name;
+      if (lobby && t.id === lobby.you) { const em = document.createElement('em'); em.textContent = '(you)'; nm.appendChild(em); }
+      const rl = document.createElement('span'); rl.className = 'irole';
+      rl.textContent = introRole(t, many, two);
+      at(nm, i * tm.step); at(rl, i * tm.step + tm.role);
+      li.append(nm, rl); list.appendChild(li);
+    });
+    const go = $('#introGo'); go.textContent = 'Get ready… Go! 🥐';
+    go.style.animation = 'none'; void go.offsetWidth; go.style.animation = '';
+    at(go, tm.last + 0.3);
+    const o = $('#introOverlay'); o.classList.remove('hidden', 'out');
+    introTimers.push(setTimeout(() => { hideIntro(false); SFX.play('start'); }, m.intro * 1000));
   }
   // team board: who is who and exactly which piece of the puzzle they hold
   function renderTeam(team) {
@@ -699,8 +773,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     return t.holds.map(h => {
       if (h.type === 'clue' && h.rooms) return '📜 key clues: ' + h.rooms.map(r => (r === 'exit' ? 'exit room' : 'back room')).join(' + ');
       if (h.type === 'clue') return '📜 clues' + (h.parts > 1 ? ' ' + (h.part + 1) + '/' + h.parts : '') + (h.syms.length ? ' · 🔢 ' + h.syms.join('') : '');
-      if (h.type === 'map') return '🗺️ map';
-      return '🔭 ' + [h.route ? 'route' : '', h.radar ? 'radar' : ''].filter(Boolean).join(' + ');
+      return '🗺️ map' + (h.half === 0 ? ': exit room' : h.half === 1 ? ': back room' : '');
     }).join(' · ');
   }
   function myOut() { return !!(S && S.rs && myIdx >= 0 && S.rs[myIdx] && S.rs[myIdx].o); }
@@ -778,11 +851,11 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     if (ended) return;
     if (m.cro && croAt === null) { croAt = performance.now(); }
     S = m;
-    const cats = m.cats || [{ x: m.gx, y: m.gy, pn: m.pn, px: m.px, py: m.py }];
+    const cats = m.cats || [{ x: m.gx, y: m.gy }];
     if (!V) {
       V = {
-        gx: m.gx, gy: m.gy, ping: null, pingPrev: null,
-        cats: cats.map(c => ({ x: c.x, y: c.y, ping: null, pingPrev: null, pn: -1 })),
+        gx: m.gx, gy: m.gy,
+        cats: cats.map(c => ({ x: c.x, y: c.y })),
         rs: m.rs.map((r, i) => ({
           x: r.x, y: r.y, idx: i, out: !!r.o,
           avatar: (runnersInfo[i] && runnersInfo[i].avatar) || '🐭',
@@ -790,16 +863,6 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         }))
       };
     }
-    if (m.pn !== lastPn) {
-      lastPn = m.pn;
-      V.pingPrev = V.ping;
-      V.ping = { x: m.px, y: m.py, t0: performance.now() / 1000 };
-    }
-    // every cat has its own radar blip
-    cats.forEach((c, i) => {
-      const vc = V.cats[i]; if (!vc) return;
-      if (c.pn !== vc.pn) { vc.pn = c.pn; vc.pingPrev = vc.ping; vc.ping = { x: c.px, y: c.py, t0: performance.now() / 1000 }; }
-    });
     m.rs.forEach((r, i) => { if (V.rs[i]) V.rs[i].out = !!r.o; });
     V.fx = fxList;
     updateHud(m);
@@ -971,7 +1034,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   // ----- input (Runner only) -----
   const keys = new Set();
   let lastDx = 0, lastDy = 0;
-  const MOVE = { ArrowUp: 'w', ArrowDown: 's', ArrowLeft: 'a', ArrowRight: 'd', w: 'w', a: 'a', s: 's', d: 'd' };
+  // physical keys (e.code), so W A S D work on any keyboard layout and with Caps Lock or Shift held
+  const MOVE = { ArrowUp: 'w', ArrowDown: 's', ArrowLeft: 'a', ArrowRight: 'd', KeyW: 'w', KeyA: 'a', KeyS: 's', KeyD: 'd' };
+  const moveKey = e => MOVE[e.code] || MOVE[e.key] || ({ w: 'w', a: 'a', s: 's', d: 'd' })[(e.key || '').toLowerCase()];
   function dir() {
     return { dx: (keys.has('d') ? 1 : 0) - (keys.has('a') ? 1 : 0), dy: (keys.has('s') ? 1 : 0) - (keys.has('w') ? 1 : 0) };
   }
@@ -979,7 +1044,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     const d = dir();
     if (force || d.dx !== lastDx || d.dy !== lastDy) { lastDx = d.dx; lastDy = d.dy; send({ t: 'input', dx: d.dx, dy: d.dy }); }
   }
-  function canPlay() { return screen === 'game' && me && me.isRunner && !ended && !padOpen && !myOut(); }
+  function canPlay() { return screen === 'game' && me && me.isRunner && !ended && !padOpen && !myOut() && !introOn(); }
 
   // ----- door keypad (Runner) -----
   let padOpen = false, padVal = '';
@@ -1036,15 +1101,55 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       return;
     }
     if (!canPlay()) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return; // browser / OS shortcuts (on a Mac, Cmd+key never sends the key's keyup)
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (k === ' ' || k === 'e') { e.preventDefault(); if (!e.repeat) send({ t: 'interact' }); return; }
-    if (MOVE[k]) { e.preventDefault(); keys.add(MOVE[k]); pushInput(); }
+    if (e.code === 'Space' || e.code === 'KeyE' || k === ' ' || k === 'e') { e.preventDefault(); if (!e.repeat) send({ t: 'interact' }); return; }
+    const mk = moveKey(e);
+    if (mk) { e.preventDefault(); keys.add(mk); pushInput(); }
   });
   window.addEventListener('keyup', e => {
-    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (MOVE[k]) { keys.delete(MOVE[k]); if (canPlay()) pushInput(); }
+    // Cmd released on a Mac: keyups of keys pressed with it were swallowed, so start over
+    if (e.key === 'Meta') { keys.clear(); if (canPlay()) pushInput(); return; }
+    const mk = moveKey(e);
+    if (mk) { keys.delete(mk); if (canPlay()) pushInput(); }
   });
   window.addEventListener('blur', () => { keys.clear(); if (canPlay()) pushInput(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { keys.clear(); if (canPlay()) pushInput(); } });
+
+  // ----- own Runner prediction -----
+  // The server owns every position, but waiting for it to echo my moves back feels sticky over a tunnel
+  // (100-300 ms round trip). So my own critter moves right away with the same speed and collisions as
+  // the server (see update() and blocked() in server.js), and is pulled back toward the server's position
+  // when they disagree: gently while I walk (the server is a little behind then), firmly once I stop.
+  let gameRoom = null, stopT = 0;
+  function predBlocked(x, y, h) {
+    const Rm = gameRoom;
+    if (x - h < 1 || x + h > Rm.W - 1 || y - h < 1 || y + h > Rm.H - 1) return true;
+    for (const s of Rm.solids) {
+      if (s.kind === 'door' && myIdx === 1 && S && S.dop) continue;
+      if (x + h > s.x && x - h < s.x + s.w && y + h > s.y && y - h < s.y + s.h) return true;
+    }
+    return false;
+  }
+  function predictOwn(v, srv, dt) {
+    const d = canPlay() ? dir() : { dx: 0, dy: 0 };
+    const ex = srv.x - v.x, ey = srv.y - v.y;
+    if (Math.hypot(ex, ey) > 1.5) { v.x = srv.x; v.y = srv.y; return; } // too far apart (a jump on the server): trust it
+    if (d.dx || d.dy) {
+      stopT = 0;
+      const step = gameRoom.runner.speed * dt / Math.hypot(d.dx, d.dy), h = gameRoom.runner.half;
+      const nx = v.x + d.dx * step; if (!predBlocked(nx, v.y, h)) v.x = nx;
+      const ny = v.y + d.dy * step; if (!predBlocked(v.x, ny, h)) v.y = ny;
+      // the server trails me by about speed x latency while walking: only correct drift beyond that, slowly
+      const k = 1 - Math.exp(-dt * 1.5), e = Math.hypot(srv.x - v.x, srv.y - v.y);
+      if (e > 0.8) { const f = k * (e - 0.8) / e; v.x += (srv.x - v.x) * f; v.y += (srv.y - v.y) * f; }
+    } else {
+      // stopped: give the server time to finish my last steps, then settle on its position
+      stopT += dt;
+      const k = 1 - Math.exp(-dt * (stopT < 0.3 ? 2 : 10));
+      v.x += ex * k; v.y += ey * k;
+    }
+  }
   setInterval(() => { if (canPlay()) pushInput(true); }, 300);
 
   // touch controls
@@ -1066,8 +1171,10 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     if (screen === 'game') {
       if (S && V) {
         const k = 1 - Math.exp(-dt * 16);
+        const predict = gameRoom && gameRoom.runner && me && me.isRunner && myIdx >= 0 && !myOut();
         S.rs.forEach((r, i) => {
           const v = V.rs[i]; if (!v) return;
+          if (predict && i === myIdx) { predictOwn(v, r, dt); return; }
           v.x += (r.x - v.x) * k; v.y += (r.y - v.y) * k;
         });
         V.gx += (S.gx - V.gx) * k; V.gy += (S.gy - V.gy) * k;
@@ -1091,8 +1198,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       actBtn.classList.toggle('dim', !opts.prompt);
       D.drawShared(sharedCtx, S, V, opts);
       panels.forEach(p => {
-        if (p.type === 'map') D.drawMap(p.ctx, S, V, p.data);
-        else D.drawLookout(p.ctx, S, V, p.data);
+        D.drawMap(p.ctx, S, V, p.data);
       });
     }
     if (ended && !$('#endOverlay').classList.contains('hidden')) drawReplayFrame(dt);

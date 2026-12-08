@@ -40,8 +40,9 @@ If everyone is on the same office network you can also share the `Same network` 
 | --- | --- | --- |
 | **Runner** | only a small flashlight circle around themselves | where things are, which cupboard is right, the door code, where the guard is |
 | 📜 **Clue Keeper** | clues about which cupboard hides the 🥐, plus the **decoder card** for the door code | the map |
-| 🗺️ **Mapper** | the whole kitchen, the Runners' live positions, the 📝 note spots and the 🔢 keypad | which cupboard is right |
-| 🔭 **Lookout** | the guard cat's patrol route and/or a fuzzy **radar** blip of the cat | where the Runners are |
+| 🗺️ **Mapper** | the whole kitchen, the Runners' live positions, the 📝 note spots and the 🔢 keypad | which cupboard is right, where the guard is |
+
+Nobody but the Runners ever sees the guard cat, and they only see it when it walks into their flashlight.
 
 ### Rooms and layouts
 
@@ -60,29 +61,31 @@ Clues can also say "NOT on the north wall" etc. A start-up check validates every
    Don't brute-force it: a wrong cupboard is noisy (**+25 alarm**) and puts the guard cat on **alert for 8 seconds** (faster, fewer pauses, longer view). Noise (a wrong container or code) also makes the cat walk over to look and search around there for 3 s before it goes back to its route.
 2. **The door has a keypad lock (3 digits).** Three sticky notes 📝 lie around the kitchen. The Runner reads one by standing on it and pressing Space / E. Each note shows a **symbol** (🍓 🐟 🌙 ⭐ 🍄 🔔), and everybody sees it once it is read. Only the Clue Keeper's decoder card knows which digit each symbol stands for. The code is the digits in note order 1, 2, 3. The Runner stands near the door, presses Space / E to open the keypad and types it in. A wrong code is loud: **+15 alarm** and the keypad is blocked for 3 seconds.
 3. With the croissant AND the open door, the Runner **carrying the croissant** steps into the **EXIT** and you win. Other Runners may leave too, but they don't have to.
-4. The cat sees a Runner if they stand in its (invisible to the Lookout) view cone with a clear line of sight. It only senses you all around when you're right next to it (0.4 tiles), so you can sneak behind it. Hide inside a 📦 box and it can't see you at all.
+4. The cat sees a Runner if they stand in its (invisible) view cone with a clear line of sight. It only senses you all around when you're right next to it (0.4 tiles), so you can sneak behind it. Hide inside a 📦 box and it can't see you at all.
 5. When the cat first spots someone it shows ❓ for half a second: duck away and nothing happens. After that it shows ❗ and **chases** that Runner. Being chased costs nothing: the cat (3.0 tiles/s) is slower than a Runner (3.8), and it gives up after 1.5 s without seeing you (hiding in a 📦 box counts) or after 8 s. Only a **touch** raises the alarm (+34 with one Runner). Then the cat sits down for 3 s to wash its paws, walks back to its route and ignores everyone for 2 s.
 6. The alarm only goes up from touches, wrong containers and wrong codes. It cools down slowly (2% per second) while the cat is calm, but not while it chases someone or washes its paws. Alarm at 100%, or the timer running out, and you lose.
 7. Outside a Runner's flashlight the room is completely dark.
 
 ### Two-rooms mode
 
-Picked by the host in the waiting room (needs 3+ players; with fewer the round is Classic). Exactly **2 Runners**, one timer of **5:00** for the whole round.
+Picked by the host in the waiting room (needs **5+ players**: 2 Runners, a Clue Keeper and a Mapper for each room; with fewer the round is Classic). Exactly **2 Runners**, one timer of **5:00** for the whole round.
 
 **Part 1: two rooms.** The map is a bit wider and split in half by a wall with a **middle door**. Each room has its own cat (view 3.6 tiles, +30 alarm per touch), 4 containers and a hiding box or two.
 
 - **Runner A** starts in the room with the exit. The **key to the middle door** is in one of their 4 containers. With it, Runner A opens the middle door (Space / E next to it). Runner A can never walk through that door.
 - **Runner B** starts in the back room (no exit). The **exit key** is in one of their 4 containers. Once the middle door is open, B comes through and unlocks the exit with it (Space / E next to the exit).
 - Part 1 is done when **both** Runners have gone out. The cats stay in their own rooms, but once B is in the exit room, that room's cat can chase B too.
-- The Clue Keepers hold clues for both keys (with 2 Clue Keepers each takes one room); clues about walls mean that room's own walls. The Mapper sees both rooms, the Lookout both cats.
+- Specialist roles go round: Clue Keeper, exit-room Mapper, back-room Mapper, Clue Keeper, ...
+- The Clue Keepers hold clues for both keys (with 2 Clue Keepers each takes one room); clues about walls mean that room's own walls.
+- **Each Mapper sees only their own room** (and the Runner in it); the other room is dark on their screen. If a Mapper loses their connection for 5 seconds, the other Mapper gets their room too.
 
-**Part 2: the café.** Both Runners appear in a random Classic room (from another theme) and it plays exactly like Classic with 2 Runners: croissant, sticky notes, door code. The timer and the alarm carry on from Part 1, and the round gets one score (keys +15 each, middle door +15, out of the two rooms +30, plus the usual points) and one replay of both parts.
+**Part 2: the café.** Both Runners appear in a random Classic room (from another theme) and it plays exactly like Classic with 2 Runners: croissant, sticky notes, door code. Both Mappers now see the whole café. The timer and the alarm carry on from Part 1, and the round gets one score (keys +15 each, middle door +15, out of the two rooms +30, plus the usual points) and one replay of both parts.
 
 The two-room maps live in each theme file under `twoLayouts` (2 per theme, randomly mirrored, so the exit room can be on either side). `rooms/two.js` builds and checks them.
 
 ### More Runners
 
-Roles go round in a circle: Runner, Clue Keeper, Mapper, Lookout, Runner, Clue Keeper, ...
+Roles go round in a circle: Runner, Clue Keeper, Mapper, Clue Keeper, Runner, Clue Keeper, ...
 So with 5 players the 5th is a **second Runner**, with 9 players a third, with 13 a fourth.
 Every Runner has their own flashlight and sees only that; the specialists see all the flashlights at once, with each Runner's name and a colored ring.
 The croissant is carried by whoever opens the right cupboard, the code and the alarm are shared, and **only the carrier has to get out**. A Runner who is out is safe and can help on Meet. If a Runner loses their connection, the host can hand their critter to another player within 60 seconds. If nobody takes over, a Runner without the croissant just leaves the room and the round goes on; if they carried it (or were the last one inside), the round is called off.
@@ -99,13 +102,11 @@ On alert (after a wrong container) the cat patrols 1.25x faster and chases 1.1x 
 
 ### Who has what
 
-Above the maps, the 🧩 **Team** strip shows every player and exactly what they hold (for example `📜 clues 1/2 · 🔢 🍓🐟🌙`, `🗺️ map`, `🔭 radar`). Runner chips light up red while the cat chases them, and when they carry the croissant. A pill lists the containers that already turned out empty.
+Above the maps, the 🧩 **Team** strip shows every player and exactly what they hold (for example `📜 clues 1/2 · 🔢 🍓🐟🌙`, `🗺️ map`, `🗺️ map: back room`). Runner chips light up red while the cat chases them, and when they carry the croissant. A pill lists the containers that already turned out empty.
 
-### The Lookout's radar
+Every round opens with a **who is who** screen: every player fades in one after another, name first and then their role (Runners first, then Clue Keepers and Mappers, with their room in Two rooms). The clock and the cat wait until it is over (about 1 second per player, at most about 9 seconds). Part 2 of Two rooms has no new intro: nobody changes job.
 
-The Lookout no longer sees the cat's red view cone. Their live view is a green blip that shows roughly where the cat was at the last ping (every 4 seconds, with a bit of random fuzz) and fades until the next one, with a dotted circle where it was before. The numbered patrol route tells them where the cat is going and how long it waits at each stop. With 2+ Lookouts one gets the route and the other the radar, so they have to talk.
-
-Roles rotate every round ("Next round" button). With 3 players: Runner, Clue Keeper, Mapper+Lookout.
+Roles rotate every round ("Next round" button). With 3 players: Runner, Clue Keeper, Mapper.
 With 2 players: Runner and one player who sees every specialist screen. With 1 player (solo test) you are the Runner and also see every specialist screen.
 With 2+ Clue Keepers, the clues and the decoder card are split in two halves (a 3rd keeper gets a copy). Every Mapper sees the full map.
 If a Clue Keeper loses their connection for 5 seconds, their clues and decoder card show up on another Clue Keeper's screen, or else the Mapper's, or else on any other player's who is not a Runner, so the team can still finish.
