@@ -574,7 +574,7 @@
         ctx.beginPath(); ctx.ellipse(rn.x * T, rn.y * T + 11, 19, 9, 0, 0, Math.PI * 2); ctx.stroke();
       }
       drawRunner(ctx, rn, { tag: true, tm: t });
-      if (st.k) label(ctx, '🍪' + st.k, rn.x * T + 18, rn.y * T - 20, 12, st.k >= (S.need || 3) ? '#1f8a5b' : INK);
+      if (st.k) label(ctx, '🍪' + Math.min(st.k, S.need || 3), rn.x * T + 18, rn.y * T - 20, 12, st.k >= (S.need || 3) ? '#1f8a5b' : INK);
       if (i === me) label(ctx, 'you', rn.x * T, rn.y * T - 26, 12, '#d6336c');
       if (st.c === 0) emoji(ctx, '🔌', rn.x * T - 16, rn.y * T - 18, 16);
     });

@@ -379,7 +379,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   let lobby = null, me = null, runnersInfo = [], myIdx = -1, ended = false, noun = 'cupboard';
   let S = null, V = null, panels = [];
   let part = 0, twoMode = false; // Two rooms: part 1 (two rooms, keys), 2 (the café) or 3 (the Snake Pit); Classic: 0
-  let pit = false, pitKey = '', pitDone = '', bannerTimer = null; // Part 3
+  let pit = false, pitKey = '', pitDone = '', bannerTimer = null, pitFresh = false; // Part 3 (pitFresh: no real state seen yet)
   let fxList = [], endMsg = null, rp = null;
   let lastBeat = 0, lastSec = -1;
   const sharedCanvas = $('#shared');
@@ -561,7 +561,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     const pp = $('#partPill');
     pp.classList.toggle('hidden', !part);
     pp.textContent = part === 1 ? '🚪🚪 Part 1 of 3: two rooms' : part === 2 ? '🥐 Part 2 of 3: the café' : '🐍 Part 3 of 3: the Snake Pit';
-    pit = part === 3; pitKey = ''; pitDone = '';
+    pit = part === 3; pitKey = ''; pitDone = ''; pitFresh = pit;
     clearTimeout(bannerTimer); $('#pitBanner').classList.add('hidden');
     $('#pitRows').classList.toggle('hidden', !pit);
     $('#team').classList.toggle('hidden', pit);
@@ -957,11 +957,12 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     }
     m.rs.forEach((r, i) => { if (V.rs[i]) V.rs[i].out = !!r.o; });
     V.fx = fxList;
-    updatePit(m);
+    const quiet = pitFresh; pitFresh = false; // joined or reloaded after my critter was already done: no banner
+    updatePit(m, quiet);
     renderDrop();
     refreshRunnerUI();
   }
-  function updatePit(s) {
+  function updatePit(s, quiet) {
     $('#timer').textContent = fmt(s.tl);
     const need = s.need || 3, rs = s.rs || [];
     const mine = rs[myIdx];
@@ -970,7 +971,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     l.textContent = !mine ? '👀 Watching the Snake Pit'
       : mine.st === 1 ? '✅ Safe · ' + PLACE(mine.pl)
       : mine.st === 2 ? '🐍 Left behind'
-      : '🍪 ' + mine.k + '/' + need + (mine.k >= need ? ' · Dive into a mouse hole!' : ' crumbs, then a mouse hole');
+      : '🍪 ' + Math.min(mine.k, need) + '/' + need + (mine.k >= need ? ' · Dive into a mouse hole!' : ' crumbs, then a mouse hole');
     ['#notesPill', '#doorPill', '#checkedPill'].forEach(sel => $(sel).classList.add('hidden'));
     const n = st => rs.filter(r => r.st === st).length;
     const op = $('#outPill'); op.classList.remove('hidden');
@@ -994,7 +995,13 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     }
     // my own result: a big banner, then a small badge that stays
     // (out because the time ran out: no banner, the end screen says it)
-    if (mine && mine.st && pitDone !== String(mine.st) && !(mine.st === 2 && s.tl <= 0)) {
+    if (mine && mine.st && pitDone !== String(mine.st) && quiet) {
+      // (left behind while away, e.g. a lost connection: not "Caught!")
+      pitDone = String(mine.st);
+      $('#roleBadge').textContent = mine.st === 1 ? '✅ Safe · ' + PLACE(mine.pl) : '🐍 Left behind';
+      $('#hint').textContent = mine.st === 1 ? '🎉 You are safe! Watch the others try to get out.' : 'You are out of the Snake Pit this time. Watch the others try to get out.';
+      clearInputs();
+    } else if (mine && mine.st && pitDone !== String(mine.st) && !(mine.st === 2 && s.tl <= 0)) {
       pitDone = String(mine.st);
       const b = $('#pitBanner');
       b.className = 'pitbanner ' + (mine.st === 1 ? 'safe' : 'caught');

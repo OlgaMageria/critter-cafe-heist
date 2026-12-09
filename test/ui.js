@@ -215,12 +215,17 @@ async function snakePit(browser) {
       await tp(cr[0], cr[1]);
     }
     ok(Q.last.rs[1].k === 3, 'Quin has 3 crumbs');
+    { const hd = Q.last.sn[0]; const cr = Q.last.cr.slice().sort((a, b) => Math.hypot(b[0] - hd[0], b[1] - hd[1]) - Math.hypot(a[0] - hd[0], a[1] - hd[1]))[0]; await tp(cr[0], cr[1]); }
+    const loot4 = await Q.page.textContent('#loot');
+    ok(loot4.includes('3/3') && !loot4.includes('4/3'), 'a 4th crumb does not count past 3: ' + loot4);
     await tp(1.5, R.H / 2);
     await sleep(300);
     ok(await Q.page.isVisible('#pitBanner') && (await Q.page.textContent('#pitBanner')).includes('You escaped!'), 'Quin sees "You escaped!": ' + await Q.page.textContent('#pitBanner'));
     await shot(Q.page, '15-snake-escaped');
     await sleep(2600);
     ok(!(await Q.page.isVisible('#pitBanner')) && (await Q.page.textContent('#roleBadge')).includes('✅ Safe'), 'then a small "✅ Safe" badge stays');
+    await Q.page.reload(); await sleep(1200);
+    ok(!(await Q.page.isVisible('#pitBanner')) && (await Q.page.textContent('#roleBadge')).includes('✅ Safe'), 'after a reload: no banner again, the "✅ Safe" badge is back');
     // Tad drops: the host gets no hand-over buttons in Part 3
     const tad = tabs.find(t => t.name === 'Tad');
     tabs.splice(tabs.indexOf(tad), 1);
