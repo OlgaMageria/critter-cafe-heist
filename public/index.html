@@ -839,7 +839,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   function refreshRunnerUI() {
     const on = !!(me && me.isRunner) && !ended && !myOut();
     $('#dpad').classList.toggle('on', on);
-    $('#actBtn').classList.toggle('on', on);
+    $('#actBtn').classList.toggle('on', on && !pit); // nothing to open in the Snake Pit
   }
 
   function fmt(t) { t = Math.max(0, Math.ceil(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
@@ -1245,7 +1245,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     if (!canPlay()) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return; // browser / OS shortcuts (on a Mac, Cmd+key never sends the key's keyup)
     const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (e.code === 'Space' || e.code === 'KeyE' || k === ' ' || k === 'e') { e.preventDefault(); if (!e.repeat) send({ t: 'interact' }); return; }
+    if (e.code === 'Space' || e.code === 'KeyE' || k === ' ' || k === 'e') { e.preventDefault(); if (!e.repeat && !pit) send({ t: 'interact' }); return; }
     const mk = moveKey(e);
     if (mk) { e.preventDefault(); keys.add(mk); pushInput(); }
   });

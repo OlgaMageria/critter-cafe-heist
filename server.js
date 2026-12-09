@@ -1124,7 +1124,7 @@ wss.on('connection', ws => {
       if (phase === 'playing' && game) {
         game.handed.delete(id); // back again: if they leave once more, their clues are handed over again
         const rn = runnerOf(id);
-        if (rn && !rn.out) toast(`🔌 ${p.name} is back!`);
+        if (rn && !rn.out && !(game.part === 3 && rn.st)) toast(`🔌 ${p.name} is back!`); // (a finished Snake Pit critter: nothing to come back to)
       }
       broadcastLobby();
       if (game && (phase === 'playing' || phase === 'ended')) {

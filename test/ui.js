@@ -171,12 +171,12 @@ async function snakePit(browser) {
   try {
     for (const name of ['Pia', 'Quin', 'Rae', 'Sol', 'Tad']) {
       const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
-      const T = { name, page, start: null, last: null, server: null, starts: 0 };
+      const T = { name, page, start: null, last: null, server: null, starts: 0, sent: [] };
       page.on('console', m => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
       page.on('pageerror', e => errors.push(name + ': ' + e.message));
       await page.routeWebSocket(/\/ws$/, ws => {
         const server = ws.connectToServer(); T.server = server;
-        ws.onMessage(m => server.send(m));
+        ws.onMessage(m => { T.sent.push(m); server.send(m); });
         server.onMessage(m => {
           const j = JSON.parse(m);
           if (j.t === 'start') { T.start = j; T.starts++; } else if (j.t === 's') T.last = j;
@@ -206,6 +206,10 @@ async function snakePit(browser) {
     ok(mint, 'the snake is drawn mint green');
     ok((await host.page.textContent('#loot')).includes('0/3'), 'my crumbs are in the HUD: ' + await host.page.textContent('#loot'));
     await shot(host.page, '14-snake-pit');
+    ok(!(await host.page.$eval('#actBtn', e => e.classList.contains('on'))) && await host.page.$eval('#dpad', e => e.classList.contains('on')), 'touch: the arrows show, the OPEN button does not');
+    host.sent.length = 0;
+    await host.page.keyboard.press('Space'); await host.page.keyboard.press('e'); await sleep(200);
+    ok(!host.sent.some(m => m.includes('"interact"')), 'Space / E do nothing in the Snake Pit');
     // Quin grabs 3 crumbs and dives into the left hole
     const Q = tabs.find(t => t.start.role.runnerIndex === 1);
     const tp = async (x, y) => { Q.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(250); };

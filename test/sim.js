@@ -730,8 +730,17 @@ async function snakeDrop() {
   X2.ws.close();
   await waitFor(() => W.last.rs[1].st === 2, 6000).catch(() => {});
   ok(W.last.rs[1].st === 2, 'not back after the grace time: left behind');
-  await waitFor(() => W.end, 20000);
-  ok(W.end.snake.left.some(l => l.id === X.id && l.why === 'left'), 'and the result says they left');
+  // W escapes, drops and comes back: nobody is told "W is back!" (their critter is done)
+  const O = cs.find(c => c.idx() === 2);
+  await grabCrumbs(W, 3); await toHole(W);
+  await waitFor(() => O.last.rs[0].st === 1);
+  W.ws.close(); await sleep(400);
+  const W2 = client(W.name); await W2.joined(); await waitFor(() => W2.last && W2.last.part === 3);
+  await sleep(300);
+  ok(!O.toasts.some(t => t.includes(W.name + ' is back')), 'no "is back!" for a critter that is already safe');
+  await waitFor(() => W2.end, 20000);
+  ok(W2.end.snake.left.some(l => l.id === X.id && l.why === 'left'), 'and the result says they left');
+  W2.ws.close();
   cs.forEach(c => { try { c.ws.close(); } catch (e) {} });
   await sleep(200);
 }
@@ -1156,6 +1165,35 @@ function snakeUnitTests() {
   ok(tb.map(r => r.id + ' ' + r.escapes + '/' + r.played).join(', ') === 'Ana 2/2, Ben 1/2, Cleo 0/1', 'escapes are counted per player, most first: ' + tb.map(r => r.id + ' ' + r.escapes + '/' + r.played).join(', '));
   ok(tb[1].name === 'Benny', 'a renamed player keeps their count and shows the new name');
   ok(Score.snakeTable(Score.makeBoard()).length === 0, 'reset scores (a new board) clears the tally');
+
+  // a critter sitting in a corner or next to furniture: the snake keeps its head (mostly) out of the walls,
+  // turns smoothly and never stops, short or long
+  console.log('\n--- the snake around corners ---');
+  const S3 = a.snake, maxTurn = S3.turn * 0.05; // degrees a tick
+  const overlap = (x, y, r) => {
+    let p = Math.max(0, 1 - (x - r), (x + r) - (a.W - 1), 1 - (y - r), (y + r) - (a.H - 1));
+    for (const q of a.solids) { const cx = Math.max(q.x, Math.min(x, q.x + q.w)), cy = Math.max(q.y, Math.min(y, q.y + q.h)); const d = Math.hypot(x - cx, y - cy); if (d < r) p = Math.max(p, r - d); }
+    return p;
+  };
+  let worstIn = 0, sharp = 0, stuck = 0;
+  for (const len of [6, 30]) for (const tg of [{ x: 1.3, y: 1.3 }, { x: 18.7, y: 10.7 }, { x: 5, y: 4.3 }, { x: 3.7, y: 3.5 }, { x: 10, y: 1.28 }]) {
+    const sn = Snake.makeSnake(a);
+    for (let i = 6; i < len; i++) Snake.grow(sn);
+    let ang = sn.ang;
+    for (let i = 0; i < 2400; i++) {
+      const h0 = { x: sn.trail[0].x, y: sn.trail[0].y };
+      Snake.stepSnake(sn, tg, a, 0.05);
+      const h = sn.trail[0];
+      if (Math.hypot(h.x - h0.x, h.y - h0.y) < 1e-6 && sn.ang === ang) stuck++; // turning on the spot is fine
+      let d = Math.abs(sn.ang - ang) * 180 / Math.PI; if (d > 180) d = 360 - d;
+      if (d > 3 * maxTurn + 0.01) sharp++;
+      ang = sn.ang;
+      worstIn = Math.max(worstIn, overlap(h.x, h.y, S3.headR));
+    }
+  }
+  ok(stuck === 0, 'the snake never freezes (it moves or turns every tick): ' + stuck);
+  ok(worstIn <= S3.headR * 0.45, 'its head stays (almost) out of walls and furniture: at most ' + worstIn.toFixed(2) + ' tiles in');
+  ok(sharp === 0, 'it never turns more than 3x its normal turn in one tick: ' + sharp + ' sharp turns');
 }
 
 (async () => {
@@ -1208,7 +1246,7 @@ function snakeUnitTests() {
     await run(twoRoomFlow, { CCH_SNAKE_TIME: '8' });
     await run(snakeStart, {});
     await run(snakeFlow, { CCH_SNAKE_TIME: '10' });
-    await run(snakeDrop, { CCH_SNAKE_TIME: '8', CCH_SNAKE_GRACE: '2' });
+    await run(snakeDrop, { CCH_SNAKE_TIME: '14', CCH_SNAKE_GRACE: '2' });
     await run(snakeSolo, { CCH_SNAKE_GRACE: '2' });
     await run(mapperLeaves, {});
     // the whole door flow in every single layout of every room

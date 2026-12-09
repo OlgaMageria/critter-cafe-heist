@@ -100,16 +100,31 @@ function stepSnake(sn, target, arena, dt) {
     const selfHit = bodyPts.some(q => dist(p, q) < S.segR * 2);
     return { ang, clear, selfHit, off: Math.abs(wrap(want - ang)) };
   };
-  const cands = [-1, -0.5, 0, 0.5, 1].map(k => score(wrap(sn.ang + k * maxTurn)));
-  cands.sort((a, b) => (b.clear - a.clear) || (a.selfHit - b.selfHit) || (a.off - b.off));
-  let ang = cands[0].ang;
-  const stepOk = a => !wallAt(arena, h.x + Math.cos(a) * move, h.y + Math.sin(a) * move, 0.05);
-  if (!stepOk(ang)) {
-    for (let k = 1; k <= 12; k++) {
-      const a1 = wrap(ang + k * Math.PI / 12), a2 = wrap(ang - k * Math.PI / 12);
-      if (stepOk(a1)) { ang = a1; break; }
-      if (stepOk(a2)) { ang = a2; break; }
+  const order = (a, b) => (b.clear - a.clear) || (a.selfHit - b.selfHit) || (a.off - b.off);
+  let cands = [-1, -0.5, 0, 0.5, 1].map(k => score(wrap(sn.ang + k * maxTurn))).sort(order);
+  // boxed in (a wall right ahead whatever it does): it may turn up to 3x harder
+  if (cands[0].clear < 1.2) cands = [-3, -2, -1.5, -1, -0.5, 0, 0.5, 1, 1.5, 2, 3].map(k => score(wrap(sn.ang + k * maxTurn))).sort(order);
+  // the head's center stays margin away from walls and furniture, so the drawn head barely touches them
+  const margin = S.headR * 0.6;
+  const stepOk = (a, m) => !wallAt(arena, h.x + Math.cos(a) * move, h.y + Math.sin(a) * move, m);
+  const okC = cands.find(c => stepOk(c.ang, margin));
+  let ang = okC ? okC.ang : cands[0].ang;
+  if (!okC) {
+    // boxed into a corner: find the nearest way out, then pivot toward it at 3x the normal turn,
+    // moving only once the head points somewhere free (a quick turn on the spot, never a snap)
+    let out = null, room = margin;
+    for (const m of [margin, 0.05]) {
+      for (let k = 1; k <= 12 && out == null; k++) {
+        const a1 = wrap(sn.ang + k * Math.PI / 12), a2 = wrap(sn.ang - k * Math.PI / 12);
+        if (stepOk(a1, m)) out = a1; else if (stepOk(a2, m)) out = a2;
+      }
+      if (out != null) { room = m; break; }
     }
+    if (out == null) out = wrap(sn.ang + Math.PI);
+    const d = wrap(out - sn.ang), lim = 3 * maxTurn;
+    sn.ang = wrap(sn.ang + Math.max(-lim, Math.min(lim, d)));
+    if (!stepOk(sn.ang, room)) return; // still facing the wall: turn on the spot this tick
+    ang = sn.ang;
   }
   sn.ang = ang;
   const nh = { x: h.x + Math.cos(ang) * move, y: h.y + Math.sin(ang) * move };
