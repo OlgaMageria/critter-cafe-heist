@@ -33,7 +33,8 @@ function scoreRound(st) {
 }
 
 function makeBoard() {
-  return { total: 0, rounds: 0, wins: 0, streak: 0, bestStreak: 0, fastest: null, stars: 0, history: [] };
+  // snake: the Part 3 escape tally, player id -> { name, avatar, escapes, played }
+  return { total: 0, rounds: 0, wins: 0, streak: 0, bestStreak: 0, fastest: null, stars: 0, history: [], snake: {} };
 }
 
 // entry: { round, room, layout, win, reason, time (seconds used) } + the result of scoreRound
@@ -55,4 +56,24 @@ function addRound(board, entry) {
   return board;
 }
 
-module.exports = { POINTS, scoreRound, makeBoard, addRound };
+// Part 3 of Two rooms (the Snake Pit): every player who played it gets +1 played, and +1 escape if they got out.
+// results: [{ id, name, avatar, escaped }]. Finishing place adds nothing: it only counts who got out.
+function addSnake(board, results) {
+  board.snake = board.snake || {};
+  for (const r of results) {
+    const e = board.snake[r.id] || (board.snake[r.id] = { name: r.name, avatar: r.avatar, escapes: 0, played: 0 });
+    e.name = r.name; e.avatar = r.avatar;
+    e.played++;
+    if (r.escaped) e.escapes++;
+  }
+  return board;
+}
+
+// the tally as a list: most escapes first, then fewer rounds played, then by name
+function snakeTable(board) {
+  return Object.entries((board && board.snake) || {})
+    .map(([id, e]) => ({ id, name: e.name, avatar: e.avatar, escapes: e.escapes, played: e.played }))
+    .sort((a, b) => (b.escapes - a.escapes) || (a.played - b.played) || a.name.localeCompare(b.name));
+}
+
+module.exports = { POINTS, scoreRound, makeBoard, addRound, addSnake, snakeTable };

@@ -72,8 +72,15 @@
     twoRoomCat: { range: 3.6, half: 0.58, touchPenalty: 30 },
     // the whole Two-rooms round (both parts) has one timer
     twoRoomTime: 300,
-    // Lookout "radar": the cat only shows up as a fuzzy blip that refreshes every few seconds
-    radar: { every: 4, jitter: 0.8, fade: 3.6 },
+    // Two rooms, Part 3: the Snake Pit (only after the café is won). Every critter for themselves:
+    // grab `need` crumbs, then dive into a mouse hole. Lengths in tiles, speeds in tiles/s, turn in degrees/s.
+    snake: {
+      W: 20, H: 12, need: 3, time: 90, intro: 3.5, grace: 10,
+      startLen: 6, seg: 0.32, segR: 0.42, headR: 0.5, catchScale: 0.75,
+      speed: 2.6, speedPerSeg: 0.04, maxSpeed: 3.4, turn: 200,
+      crumbBase: 4, crumbPer3: 1, crumbMax: 8,
+      holeReach: 0.75, pickReach: 0.55, eatReach: 0.6
+    },
     // Opening a wrong container: alarm penalty, and the guard goes on alert for a while
     wrongPenalty: 25,
     alertSeconds: 8,

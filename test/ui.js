@@ -12,14 +12,25 @@ const SHOTS = process.env.SHOTS || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
+const RULES = require('../public/rules.js');
+const Rooms = require('../rooms/index.js');
+
+// Where the test Runner stands to open container s: free spots next to it from which E opens s (not a closer one)
+function spotsBeside(R, s) {
+  const h = R.runner.half;
+  const blocked = (x, y) => x - h < 1 || x + h > R.W - 1 || y - h < 1 || y + h > R.H - 1 ||
+    R.solids.some(q => x + h > q.x && x - h < q.x + q.w && y + h > q.y && y - h < q.y + q.h);
+  return [[0.5, 1.5], [0.5, -0.5], [-0.5, 0.5], [1.5, 0.5]].map(([dx, dy]) => [s.x + dx, s.y + dy])
+    .filter(([x, y]) => { if (blocked(x, y)) return false; const t = RULES.interactTarget(R, x, y); return t && t.k === 'cup' && t.s.id === s.id; });
+}
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: SHOTS + '/' + name + '.png', fullPage: true }); };
 
-// Two rooms: 3 tabs on their own server (blind cat, random layouts). The host picks the mode,
+// Two rooms: 5 tabs on their own server (blind cat, random layouts). The host picks the mode,
 // Part 1 is played through over the page's WebSocket, then Part 2 must show a Classic room.
 async function twoRooms(browser) {
   console.log('\n--- two rooms in the browser ---');
   const port = PORT - 1;
-  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1' } });
+  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', CCH_INTRO: '1' } });
   await new Promise((res, rej) => {
     let log = '';
     const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
@@ -28,7 +39,7 @@ async function twoRooms(browser) {
   const errors = [];
   const tabs = [];
   try {
-    for (const name of ['Ana', 'Ben', 'Cleo']) {
+    const open = async name => {
       const bctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       const page = await bctx.newPage();
       const T = { name, page, start: null, last: null, server: null, starts: 0 };
@@ -48,23 +59,54 @@ async function twoRooms(browser) {
       await page.click('#joinBtn');
       await sleep(300);
       tabs.push(T);
-    }
+    };
+    for (const name of ['Ana', 'Ben', 'Cleo', 'Dev']) await open(name);
     const [host] = tabs;
-    ok(await host.page.isVisible('#modeTwo') && await host.page.isEnabled('#modeTwo'), 'the host can pick Two rooms with 3 players');
+    await sleep(300);
+    ok(await host.page.isDisabled('#modeTwo'), 'with 4 players Two rooms cannot be picked');
+    await open('Eli'); await sleep(300);
+    ok(await host.page.isVisible('#modeTwo') && await host.page.isEnabled('#modeTwo'), 'the host can pick Two rooms with 5 players');
     await host.page.click('#modeTwo'); await sleep(300);
     ok((await tabs[1].page.textContent('#modeNote')).includes('Two rooms'), 'the other players see the picked mode');
     await shot(host.page, '8-two-lobby');
-    await host.page.click('#startBtn'); await sleep(900);
+    await host.page.click('#startBtn'); await sleep(600);
+    // the "who is who" intro: everyone sees every player, one after another, name first and then the role
+    ok(await tabs[2].page.isVisible('#introOverlay'), 'every player sees the who-is-who intro');
+    ok((await host.page.$$('#introList .iname')).length === 5 && (await host.page.$$('#introList .irole')).length === 5, 'it lists all 5 players with a role each');
+    const op = (page, sel) => page.$eval(sel, e => +getComputedStyle(e).opacity);
+    ok(await op(host.page, '#introList .iname') > 0.5 && await op(host.page, '#introList li:last-child .irole') < 0.05, 'the first name is already there while the last role has not appeared yet');
+    const roles = await host.page.$$eval('#introList .irole', es => es.map(e => e.textContent));
+    ok(/Runner A/.test(roles[0]) && /Runner B/.test(roles[1]) && roles.some(r => /Clue Keeper/.test(r)) && roles.some(r => /Mapper · exit room/.test(r)) && roles.some(r => /Mapper · back room/.test(r)), 'Runners come first, then the jobs with their rooms: ' + roles.join(' | '));
+    ok((await tabs[3].page.textContent('#introList')).includes('(you)'), 'your own name is marked');
+    await sleep(3500);
+    await shot(host.page, '7b-intro');
+    await host.page.waitForSelector('#introOverlay', { state: 'hidden', timeout: 15000 });
+    ok(true, 'the intro goes away by itself');
+    await sleep(400);
     const R = host.start.room, keys = host.start.debug.keys;
     const A = tabs.find(t => t.start.role.isRunner && t.start.role.runnerIndex === 0);
     const B = tabs.find(t => t.start.role.isRunner && t.start.role.runnerIndex === 1);
-    const spec = tabs.find(t => !t.start.role.isRunner);
-    ok(A && B && spec && R.twoRoom, 'two Runners and one specialist in a two-room map');
-    ok((await A.page.textContent('#partPill')).includes('Part 1 of 2'), 'the HUD says Part 1 of 2');
+    const advOf = T => T.start.role.advisors || [];
+    const spec = tabs.find(t => advOf(t).some(a => a.type === 'clue'));
+    const maps = tabs.filter(t => advOf(t).some(a => a.type === 'map'));
+    ok(A && B && spec && maps.length === 2 && R.twoRoom, 'two Runners, a Clue Keeper and two Mappers in a two-room map');
+    ok((await A.page.textContent('#partPill')).includes('Part 1 of 3'), 'the HUD says Part 1 of 3');
     const ratio = async (page, sel) => page.$eval(sel, c => c.width / c.height);
     ok(Math.abs(await ratio(A.page, '#shared') - 2.3) < 0.01, 'the Runner view is 23 x 10');
     ok((await spec.page.$$('.keyset')).length === 2, 'the only Clue Keeper sees clues for both keys');
-    ok(Math.abs(await spec.page.$eval('#panels canvas', c => c.width / c.height) - 2.3) < 0.01, 'the Mapper sees the whole two-room map');
+    for (const M of maps) {
+      const half = advOf(M).find(a => a.type === 'map').half;
+      const head = await M.page.textContent('#panels h3');
+      ok(head.includes(half === 0 ? 'exit room' : 'back room'), 'Mapper ' + M.name + ' is told which room they have: ' + head);
+      // the other room is covered: sample a pixel in it, and one in their own room
+      const px = (x, y) => M.page.$eval('#panels canvas', (c, p) => {
+        const k = c.width / p.W; const d = c.getContext('2d').getImageData(Math.floor(p.x * k), Math.floor(p.y * k), 1, 1).data;
+        return d[0] < 60 && d[1] < 60 && d[2] < 80;
+      }, { W: R.W, x, y });
+      const other = R.halves[1 - half], mine = R.halves[half];
+      ok(await px(other.x0 + 0.3, 1.3) && !(await px(mine.x0 + 0.3, 1.3)), 'Mapper ' + M.name + ' does not see the other room, but sees their own');
+    }
+    await shot(maps[0].page, '10b-two-mapper');
     ok((await A.page.textContent('#hint')).includes('middle door') && (await B.page.textContent('#hint')).includes('exit key'), 'each Runner is told their own goal');
     await shot(A.page, '9-two-runnerA');
     await shot(spec.page, '10-two-specialist');
@@ -98,9 +140,10 @@ async function twoRooms(browser) {
     await tp(B, R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
     await sleep(900);
     ok(tabs.every(t => t.starts === 2 && t.start.part === 2), 'both out: Part 2 starts');
-    ok((await A.page.textContent('#partPill')).includes('Part 2 of 2'), 'the HUD says Part 2 of 2');
+    ok((await A.page.textContent('#partPill')).includes('Part 2 of 3'), 'the HUD says Part 2 of 3');
     ok(Math.abs(await ratio(A.page, '#shared') - 1.6) < 0.01, 'the Runner view is back to 16 x 10');
     ok((await spec.page.$$('.keyset')).length === 0 && (await spec.page.$$('.decoder')).length === 1, 'the Clue Keeper now has croissant clues and the decoder card');
+    ok(maps.every(M => advOf(M).find(a => a.type === 'map').half == null), 'in Part 2 both Mappers see the whole café');
     await shot(A.page, '12-two-part2');
     // end it quickly (bust): the end screen must replay both parts without errors
     const P2 = host.start.room, dbg2 = host.start.debug;
@@ -114,10 +157,113 @@ async function twoRooms(browser) {
       A.server.send(JSON.stringify({ t: 'code', code: dbg2.code === '111' ? '222' : '111' })); await sleep(3300);
     }
     ok(await host.page.isVisible('#endOverlay'), 'the round ends');
+    ok(tabs.every(t => t.starts === 2), 'a lost café has no Part 3');
     ok((await host.page.textContent('#reveal')).includes('key'), 'the end screen says where the keys were');
     await sleep(1500);
     await shot(host.page, '13-two-end');
     ok(errors.length === 0, 'no errors in the browser console (two rooms)' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  } finally {
+    for (const t of tabs) await t.page.context().close();
+    srv.kill();
+  }
+}
+
+// Two rooms, Part 3 in the browser: 5 tabs, the host skips to the Snake Pit (test mode), one critter escapes
+async function snakePit(browser) {
+  console.log('\n--- the Snake Pit in the browser ---');
+  const port = PORT - 2;
+  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', CCH_SNAKE_TIME: '14' } });
+  await new Promise((res, rej) => {
+    let log = '';
+    const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
+    srv.stdout.on('data', d => { log += d; if (log.includes('is running')) { clearTimeout(t); res(); } });
+  });
+  const errors = [], tabs = [];
+  try {
+    for (const name of ['Pia', 'Quin', 'Rae', 'Sol', 'Tad']) {
+      const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
+      const T = { name, page, start: null, last: null, server: null, starts: 0, sent: [] };
+      page.on('console', m => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
+      page.on('pageerror', e => errors.push(name + ': ' + e.message));
+      await page.routeWebSocket(/\/ws$/, ws => {
+        const server = ws.connectToServer(); T.server = server;
+        ws.onMessage(m => { T.sent.push(m); server.send(m); });
+        server.onMessage(m => {
+          const j = JSON.parse(m);
+          if (j.t === 'start') { T.start = j; T.starts++; } else if (j.t === 's') T.last = j;
+          ws.send(m);
+        });
+      });
+      await page.goto('http://localhost:' + port);
+      await page.fill('#nameInput', name);
+      await page.click('#joinBtn');
+      await sleep(300);
+      tabs.push(T);
+    }
+    const host = tabs[0];
+    await sleep(300);
+    await host.page.click('#modeTwo'); await sleep(300);
+    await host.page.click('#startBtn'); await sleep(900);
+    host.server.send(JSON.stringify({ t: 'part3' })); await sleep(900);
+    ok(tabs.every(t => t.start && t.start.part === 3), 'everyone is in Part 3');
+    for (const t of tabs) ok((await t.page.textContent('#partPill')).includes('Part 3 of 3'), t.name + ' sees "Part 3 of 3"');
+    const R = host.start.room;
+    ok(Math.abs(await host.page.$eval('#shared', c => c.width / c.height) - R.W / R.H) < 0.01, 'one big 20 x 12 view');
+    ok(await host.page.$eval('#layout', e => e.classList.contains('solo')) && (await host.page.$$('#panels .card')).length === 0, 'no specialist screens');
+    const mint = await host.page.$eval('#shared', (c, p) => {
+      const k = c.width / p.W, d = c.getContext('2d');
+      return p.pts.some(([x, y]) => { const v = d.getImageData(Math.floor(x * k), Math.floor(y * k), 1, 1).data; return v[1] > v[0] && v[1] > v[2]; });
+    }, { W: R.W, pts: host.last.sn.slice(0, 4) });
+    ok(mint, 'the snake is drawn mint green');
+    ok((await host.page.textContent('#loot')).includes('0/3'), 'my crumbs are in the HUD: ' + await host.page.textContent('#loot'));
+    await shot(host.page, '14-snake-pit');
+    ok(!(await host.page.$eval('#actBtn', e => e.classList.contains('on'))) && await host.page.$eval('#dpad', e => e.classList.contains('on')), 'touch: the arrows show, the OPEN button does not');
+    host.sent.length = 0;
+    await host.page.keyboard.press('Space'); await host.page.keyboard.press('e'); await sleep(200);
+    ok(!host.sent.some(m => m.includes('"interact"')), 'Space / E do nothing in the Snake Pit');
+    // Quin grabs 3 crumbs and dives into the left hole
+    const Q = tabs.find(t => t.start.role.runnerIndex === 1);
+    const tp = async (x, y) => { Q.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(250); };
+    for (let i = 0; i < 3; i++) {
+      const hd = Q.last.sn[0];
+      const cr = Q.last.cr.slice().sort((a, b) => Math.hypot(b[0] - hd[0], b[1] - hd[1]) - Math.hypot(a[0] - hd[0], a[1] - hd[1]))[0];
+      await tp(cr[0], cr[1]);
+    }
+    ok(Q.last.rs[1].k === 3, 'Quin has 3 crumbs');
+    { const hd = Q.last.sn[0]; const cr = Q.last.cr.slice().sort((a, b) => Math.hypot(b[0] - hd[0], b[1] - hd[1]) - Math.hypot(a[0] - hd[0], a[1] - hd[1]))[0]; await tp(cr[0], cr[1]); }
+    const loot4 = await Q.page.textContent('#loot');
+    ok(loot4.includes('3/3') && !loot4.includes('4/3'), 'a 4th crumb does not count past 3: ' + loot4);
+    await tp(1.5, R.H / 2);
+    await sleep(300);
+    ok(await Q.page.isVisible('#pitBanner') && (await Q.page.textContent('#pitBanner')).includes('You escaped!'), 'Quin sees "You escaped!": ' + await Q.page.textContent('#pitBanner'));
+    await shot(Q.page, '15-snake-escaped');
+    await sleep(2600);
+    ok(!(await Q.page.isVisible('#pitBanner')) && (await Q.page.textContent('#roleBadge')).includes('✅ Safe'), 'then a small "✅ Safe" badge stays');
+    await Q.page.reload(); await sleep(1200);
+    ok(!(await Q.page.isVisible('#pitBanner')) && (await Q.page.textContent('#roleBadge')).includes('✅ Safe'), 'after a reload: no banner again, the "✅ Safe" badge is back');
+    // Tad drops: the host gets no hand-over buttons in Part 3
+    const tad = tabs.find(t => t.name === 'Tad');
+    tabs.splice(tabs.indexOf(tad), 1);
+    await tad.page.context().close(); await sleep(900);
+    const drop = await host.page.textContent('#dropBox');
+    ok(await host.page.isVisible('#dropBox') && drop.includes('10 s') && (await host.page.$$('#dropBox button')).length === 0, 'a dropped critter: "back within 10 s", no hand-over buttons: ' + drop);
+    const rows = await host.page.textContent('#pitRows');
+    ok(rows.includes('🥇') && rows.includes('Quin'), 'everyone sees Quin in the Safe row with 🥇: ' + rows);
+    // the end: the snake result, the tally, and Reset scores clears it
+    await host.page.waitForSelector('#endOverlay', { state: 'visible', timeout: 20000 });
+    await sleep(300);
+    ok(!(await host.page.isVisible('#pitBanner')), 'time ran out: no "Caught!" banner over the end screen for someone who was not caught');
+    const card = await host.page.textContent('#snakeCard');
+    ok(await host.page.isVisible('#snakeCard') && card.includes('Snake stage') && /🥇[^·]*Quin/.test(card), 'the end screen has the Snake stage card with Quin 🥇: ' + card);
+    ok(/Left behind/.test(card) && /Pia/.test(card), 'and who was left behind');
+    ok((await host.page.textContent('#endSnake')).includes('Quin 1/1'), 'the escape tally on the end screen: ' + await host.page.textContent('#endSnake'));
+    await sleep(800); await shot(host.page, '16-snake-end');
+    await host.page.click('#endBtns .ghost'); await sleep(600);
+    ok(await host.page.isVisible('#boardSnake') && (await host.page.textContent('#boardSnake')).includes('Quin 1/1'), 'the waiting room shows the snake escapes: ' + await host.page.textContent('#boardSnake'));
+    host.page.once('dialog', d => d.accept());
+    await host.page.click('#resetBtn'); await sleep(600);
+    ok(!(await host.page.isVisible('#boardSnake')), 'Reset scores clears the snake escapes');
+    ok(errors.length === 0, 'no errors in the browser console (Snake Pit)' + (errors.length ? ': ' + errors.join(' | ') : ''));
   } finally {
     for (const t of tabs) await t.page.context().close();
     srv.kill();
@@ -136,6 +282,16 @@ async function twoRooms(browser) {
     const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
     srv.stdout.on('data', d => { log += d; if (log.includes('is running')) { clearTimeout(t); res(); } });
   });
+  // the test's own helper: from the spot it picks, E opens that container (not a closer one, not the keypad)
+  const misses = [];
+  for (const L of Rooms.LIST) {
+    const R = Rooms.getRoom(L.key, L.index);
+    for (const c of R.solids.filter(q => q.kind === 'cupboard')) {
+      const sp = spotsBeside(R, c)[0], t = sp && RULES.interactTarget(R, sp[0], sp[1]);
+      if (!t || t.k !== 'cup' || t.s.id !== c.id) misses.push(L.key + ' ' + L.index + ' ' + c.id);
+    }
+  }
+  ok(misses.length === 0, 'the test Runner can open every container in every room' + (misses.length ? ': misses ' + misses.join(', ') : ''));
   const browser = await chromium.launch();
   const errors = [];
   const tabs = [];
@@ -180,9 +336,9 @@ async function twoRooms(browser) {
     const tp = async (x, y) => { cur.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(250); };
     const me = () => cur.last.rs[cur.start.role.runnerIndex];
     const besides = async s => {
-      for (const [dx, dy] of [[0.5, 1.5], [0.5, -0.5], [-0.5, 0.5], [1.5, 0.5]]) {
-        await tp(s.x + dx, s.y + dy);
-        if (Math.abs(me().x - (s.x + dx)) < 0.01 && Math.abs(me().y - (s.y + dy)) < 0.01) return;
+      for (const [x, y] of spotsBeside(R, s)) {
+        await tp(x, y);
+        if (Math.abs(me().x - x) < 0.01 && Math.abs(me().y - y) < 0.01) return;
       }
     };
 
@@ -286,6 +442,7 @@ async function twoRooms(browser) {
     ok((await other.page.$$('.floater')).length === 1, 'a reaction floats up on the other screens');
     ok(errors.length === 0, 'no errors in the browser console' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await twoRooms(browser);
+    await snakePit(browser);
   } catch (e) { console.error(e); fails++; }
   await browser.close();
   srv.kill();

@@ -24,6 +24,9 @@
     if (!ch) return;
     ctx.save();
     ctx.globalAlpha = alpha == null ? 1 : alpha;
+    // Without a color emoji font (common on Linux) the browser draws the emoji as a plain glyph in the
+    // current fill color, which was often a see-through shadow color: always paint it solid.
+    ctx.fillStyle = '#2b1d16';
     ctx.font = size + 'px ' + EMOJI;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -454,7 +457,11 @@
   }
 
   // ----- Mapper: the whole room, labels, live runner dots -----
+  // data.half (Two rooms, Part 1): this Mapper only sees that room (0 exit room, 1 back room); the other is dark
   function drawMap(ctx, S, V, data) {
+    const own = R.twoRoom && data && data.half != null ? R.halves[data.half] : null;
+    const ownSide = own ? (own.x0 < R.middle ? -1 : 1) : 0;
+    const shown = x => !own || sideOf(x) !== -ownSide; // the doorway counts for both rooms
     ctx.clearRect(0, 0, W, H);
     drawBase(ctx, false);
     drawBoxes(ctx, true);
@@ -469,99 +476,109 @@
       drawSolid(ctx, s, { noEmoji: true, plain: true, label: lab, opened: S && S.op && S.op[s.id] });
     });
     drawMiddle(ctx, S, false, true);
+    if (V) drawFx(ctx, (V.fx || []).filter(f => !f.cat && shown(f.x)), V.t);
+    if (own) {
+      // the other room: dark, with a pointer to the Mapper who has it
+      const x0 = ownSide < 0 ? (R.middle + 1) * T : 0, x1 = ownSide < 0 ? W : R.middle * T;
+      ctx.fillStyle = 'rgba(22,14,40,1)'; // fully dark: no furniture names may show through
+      ctx.fillRect(x0, 0, x1 - x0, H);
+      const d = R.solids.find(s => s.kind === 'door');
+      if (d) label(ctx, 'Middle door', (d.x + 0.5) * T, (d.y + d.h) * T + 9, 11);
+      ctx.save();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f4ecff'; ctx.font = '600 15px ' + FONT;
+      ctx.fillText('🗺️ ' + (data.half === 0 ? 'The back room' : 'The exit room'), (x0 + x1) / 2, H / 2 - 12);
+      ctx.fillStyle = '#cbbbe8'; ctx.font = '600 12px ' + FONT;
+      ctx.fillText('Another Mapper sees this room', (x0 + x1) / 2, H / 2 + 12);
+      ctx.restore();
+    }
     const rs = runnersOf(V);
     const tag = rs.length > 1;
     rs.forEach((rn, i) => {
-      if (rn.out) return;
+      if (rn.out || !shown(rn.x)) return;
       ctx.strokeStyle = 'rgba(255,120,160,0.9)'; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(rn.x * T, rn.y * T, 17, 0, Math.PI * 2); ctx.stroke();
       const carry = !!(S && S.cro && S.car === i);
       drawRunner(ctx, rn, { hid: S && S.rs && S.rs[i] && S.rs[i].h, carry, key: keyOf(S, i), tm: V && V.t, popAge: carry ? (V && V.pop) : null, tag });
       if (S && S.rs && S.rs[i] && S.rs[i].c === 0) emoji(ctx, '🔌', rn.x * T + 16, rn.y * T - 18, 16);
     });
-    if (V) drawFx(ctx, (V.fx || []).filter(f => !f.cat), V.t);
   }
 
-  // ----- Lookout: furniture as grey blocks, the guard route and/or a fuzzy cat "radar" -----
-  function drawLookout(ctx, S, V, data) {
-    ctx.clearRect(0, 0, W, H);
-    drawBase(ctx, true);
-    R.solids.forEach(s => { if (!isMiddle(s)) drawSolid(ctx, s, { gray: true }); });
-    drawMiddle(ctx, S, true, !!R.twoRoom);
-    const routes = data && data.showRoute ? (data.routes || (data.route ? [data.route] : [])) : [];
-    routes.forEach(rt => {
-      if (!rt || !rt.length) return;
-      const loop = R.twoRoom || R.routeLoop !== false; // otherwise the cat walks back and forth
-      ctx.setLineDash([8, 6]); ctx.lineWidth = 3.5; ctx.strokeStyle = '#ff6f91';
-      ctx.beginPath();
-      rt.forEach((p, i) => { i ? ctx.lineTo(p.x * T, p.y * T) : ctx.moveTo(p.x * T, p.y * T); });
-      if (loop) ctx.closePath();
-      ctx.stroke(); ctx.setLineDash([]);
-      // direction arrows (both ways when it walks back and forth)
-      const arrow = (mx, my, a) => {
-        ctx.save(); ctx.translate(mx, my); ctx.rotate(a);
-        ctx.fillStyle = '#ff6f91'; ctx.strokeStyle = INK; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(8, 0); ctx.lineTo(-6, -7); ctx.lineTo(-6, 7); ctx.closePath();
-        ctx.fill(); ctx.stroke(); ctx.restore();
-      };
-      rt.forEach((p, i) => {
-        if (!loop && i === rt.length - 1) return;
-        const q = rt[(i + 1) % rt.length];
-        const a = Math.atan2(q.y - p.y, q.x - p.x);
-        if (loop) { arrow((p.x + q.x) / 2 * T, (p.y + q.y) / 2 * T, a); return; }
-        arrow((p.x * 0.6 + q.x * 0.4) * T, (p.y * 0.6 + q.y * 0.4) * T, a + Math.PI);
-        arrow((p.x * 0.4 + q.x * 0.6) * T, (p.y * 0.4 + q.y * 0.6) * T, a);
-      });
-      if (!loop) label(ctx, '↔ the cat walks back and forth', 3.2 * T, (R.H - 0.5) * T, 12, '#c2410c'); // left of the radar label (the cat's mood is at the top)
-      rt.forEach((p, i) => {
-        ctx.fillStyle = '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(p.x * T, p.y * T, 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        label(ctx, String(i + 1), p.x * T, p.y * T + 1, 13);
-        label(ctx, 'waits ' + p.pause + 's', p.x * T, p.y * T + 23, 11, '#c2410c');
-      });
-    });
-    if (data && data.showLive && V) {
-      // Radar: each cat is only a fuzzy blip that refreshes every few seconds and fades in between.
-      // No view cone and no exact facing: work out where it is heading yourself.
-      const now = V.t || 0;
-      const fade = R.radar.fade;
-      const halo = R.radar.jitter * T * 1.3;
-      const blips = V.cats && V.cats.length ? V.cats : [{ ping: V.ping, pingPrev: V.pingPrev }];
-      blips.forEach(b => {
-        if (b.pingPrev) {
-          const q = b.pingPrev;
-          ctx.strokeStyle = 'rgba(120,130,150,0.55)'; ctx.lineWidth = 2; ctx.setLineDash([3, 4]);
-          ctx.beginPath(); ctx.arc(q.x * T, q.y * T, 9, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-          label(ctx, 'before', q.x * T, q.y * T + 20, 10, '#7a8794');
-        }
-        if (b.ping) {
-          const p = b.ping;
-          const age = Math.max(0, now - p.t0);
-          const a = Math.max(0, 1 - age / fade);
-          if (a > 0) {
-            ctx.fillStyle = 'rgba(90,200,140,' + (0.22 * a).toFixed(3) + ')';
-            ctx.beginPath(); ctx.arc(p.x * T, p.y * T, halo, 0, Math.PI * 2); ctx.fill();
-            ctx.strokeStyle = 'rgba(60,170,110,' + (0.8 * a).toFixed(3) + ')'; ctx.lineWidth = 2.5;
-            ctx.beginPath(); ctx.arc(p.x * T, p.y * T, halo, 0, Math.PI * 2); ctx.stroke();
-            emoji(ctx, '🐾', p.x * T, p.y * T, 22, 0.35 + 0.65 * a);
-          }
-          if (age < 1) {
-            ctx.strokeStyle = 'rgba(60,170,110,' + (1 - age).toFixed(2) + ')'; ctx.lineWidth = 3;
-            ctx.beginPath(); ctx.arc(p.x * T, p.y * T, halo * (0.4 + age * 1.6), 0, Math.PI * 2); ctx.stroke();
-          }
-        }
-      });
-      label(ctx, '📡 radar ping every ' + R.radar.every + 's', W / 2, (R.H - 0.5) * T, 11, '#3d7a5a');
-      // each cat's mood, above its own room
-      const moods = S && S.cats ? S.cats : (S ? [{ m: S.gm, a: S.ag }] : []);
-      moods.forEach((c, i) => {
-        const hf = R.twoRoom && R.halves[i];
-        const mx = hf ? (hf.x0 + hf.x1 + 1) / 2 * T : W / 2, my = hf ? 1.2 * T : 0.55 * T;
-        const mood = { 1: '🙀 CHASING A RUNNER!', 2: '🐱 HEARD A NOISE, GOING TO LOOK', 3: '🐱 SEARCHING', 4: '🐱 WALKING BACK TO ITS ROUTE', 5: '😼 WASHING ITS PAWS' }[c.m];
-        if (mood) label(ctx, mood, mx, my, hf ? 12 : 14, '#c2410c');
-        else if (c.a) label(ctx, 'ALERT!', mx, my, 14, '#c2410c');
-      });
+  // ----- Two rooms, Part 3: the Snake Pit (fully lit, no flashlights) -----
+  // A mouse hole in the wall: dim while closed for me, a pulsing mint glow once I carry enough crumbs.
+  function drawHole(ctx, o, open, t) {
+    const rot = { top: 0, bottom: Math.PI, left: -Math.PI / 2, right: Math.PI / 2 }[o.side];
+    ctx.save();
+    ctx.translate(o.x * T, o.y * T); ctx.rotate(rot);
+    if (open) {
+      const p = 0.5 + 0.5 * Math.sin(t * 6);
+      ctx.fillStyle = 'rgba(168,230,207,' + (0.35 + 0.4 * p).toFixed(2) + ')';
+      ctx.beginPath(); ctx.ellipse(0, 0, T * (0.85 + 0.15 * p), T * (0.95 + 0.15 * p), 0, Math.PI, 2 * Math.PI); ctx.fill();
     }
+    ctx.fillStyle = open ? '#2b1d16' : 'rgba(43,29,22,0.45)';
+    ctx.beginPath(); ctx.ellipse(0, 0, T * 0.55, T * 0.75, 0, Math.PI, 2 * Math.PI); ctx.closePath(); ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.restore();
+  }
+  // the Gummy Noodle: mint beads with a light shine, a big round head, shiny eyes, pink cheeks, a flicking tongue
+  function drawSnake(ctx, pts, t) {
+    if (!pts || !pts.length) return;
+    const n = pts.length, segR = R.snake.segR * T, headR = R.snake.headR * T;
+    for (let i = n - 1; i >= 1; i--) {
+      const [x, y] = pts[i];
+      const r = segR * (1 - (i / n) * 0.25);
+      ctx.fillStyle = i % 2 ? '#9ee6c6' : '#b4f0d4';
+      ctx.strokeStyle = INK; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(x * T, y * T, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#e8fff4';
+      ctx.beginPath(); ctx.arc(x * T - r * 0.25, y * T - r * 0.3, r * 0.35, 0, Math.PI * 2); ctx.fill();
+    }
+    const [hx, hy] = pts[0], nx = pts[1] || pts[0];
+    const ang = Math.atan2(hy - nx[1], hx - nx[0]);
+    ctx.save(); ctx.translate(hx * T, hy * T); ctx.rotate(ang);
+    if (Math.sin(t * 6) > 0.3) {
+      ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 3; ctx.beginPath();
+      ctx.moveTo(headR - 2, 0); ctx.lineTo(headR + 12, 0); ctx.lineTo(headR + 17, -5);
+      ctx.moveTo(headR + 12, 0); ctx.lineTo(headR + 17, 5); ctx.stroke();
+    }
+    ctx.fillStyle = '#b4f0d4'; ctx.strokeStyle = INK; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.ellipse(0, 0, headR * 1.15, headR, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    [-1, 1].forEach(sd => {
+      const ey = sd * headR * 0.36;
+      ctx.fillStyle = '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(headR * 0.35, ey, headR * 0.33, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(headR * 0.45, ey, headR * 0.17, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(headR * 0.52, ey - headR * 0.08, headR * 0.065, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,140,170,0.6)'; ctx.beginPath(); ctx.arc(-headR * 0.1, sd * headR * 0.66, headR * 0.2, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+  }
+  // o: { me } my runner index (-1: watching)
+  function drawSnakePit(ctx, S, V, o) {
+    o = o || {};
+    const me = o.me == null ? -1 : o.me, t = (V && V.t) || 0;
+    ctx.clearRect(0, 0, W, H);
+    drawBase(ctx, false);
+    R.solids.forEach(s => drawSolid(ctx, s, {}));
+    const mine = S && S.rs && S.rs[me];
+    const open = !!(mine && mine.st === 0 && mine.k >= (S.need || R.snake.need));
+    (R.holes || []).forEach(h => drawHole(ctx, h, open, t));
+    ((S && S.cr) || []).forEach(([x, y]) => emoji(ctx, '🍪', x * T, y * T, 20));
+    if (V) drawFx(ctx, V.fx, t);
+    const rs = runnersOf(V);
+    rs.forEach((rn, i) => {
+      const st = S && S.rs && S.rs[i];
+      if (!st || st.st) return; // safe or out: not in the pit any more
+      if (i === me) {
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.ellipse(rn.x * T, rn.y * T + 11, 19, 9, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+      drawRunner(ctx, rn, { tag: true, tm: t });
+      if (st.k) label(ctx, '🍪' + Math.min(st.k, S.need || 3), rn.x * T + 18, rn.y * T - 20, 12, st.k >= (S.need || 3) ? '#1f8a5b' : INK);
+      if (i === me) label(ctx, 'you', rn.x * T, rn.y * T - 26, 12, '#d6336c');
+      if (st.c === 0) emoji(ctx, '🔌', rn.x * T - 16, rn.y * T - 18, 16);
+    });
+    drawSnake(ctx, V && V.sn, t);
   }
 
   // ----- end-of-round replay: the whole room with everything revealed, trails and events -----
@@ -666,7 +683,7 @@
   function getRoom() { return R; }
   function size() { return { W, H }; }
 
-  const api = { T, drawShared, drawMap, drawLookout, drawReplay, replayRoom, setRoom, getRoom, size };
+  const api = { T, drawShared, drawMap, drawSnakePit, drawReplay, replayRoom, setRoom, getRoom, size };
   Object.defineProperty(api, 'W', { get: () => W });
   Object.defineProperty(api, 'H', { get: () => H });
   return api;

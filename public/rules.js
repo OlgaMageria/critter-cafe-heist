@@ -43,5 +43,16 @@
     return { text: 'Open the ' + t.s.name.toLowerCase() + ' ' + noun, btn: 'OPEN' };
   }
 
-  return { interactTarget, promptText };
+  // The "who is who" intro at the start of a round: one player after another, name first, then the role.
+  // n players -> step: seconds between two players, role: seconds from a name to its role, total: the whole
+  // intro (the round starts when it ends). About 1 s a player, quicker for a big crew so it never drags.
+  function introTiming(n) {
+    n = Math.max(1, n);
+    const step = Math.min(1, Math.max(0.45, 6 / n));
+    const role = 0.4, fade = 0.6, go = 1.9;
+    const last = (n - 1) * step + role + fade; // the last role is solid
+    return { step, role, fade, last, total: +(last + go).toFixed(2) };
+  }
+
+  return { interactTarget, promptText, introTiming };
 });
