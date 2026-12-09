@@ -12,6 +12,17 @@ const SHOTS = process.env.SHOTS || '';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let fails = 0;
 const ok = (cond, msg) => { console.log((cond ? 'PASS ' : 'FAIL ') + msg); if (!cond) fails++; };
+const RULES = require('../public/rules.js');
+const Rooms = require('../rooms/index.js');
+
+// Where the test Runner stands to open container s: free spots next to it from which E opens s (not a closer one)
+function spotsBeside(R, s) {
+  const h = R.runner.half;
+  const blocked = (x, y) => x - h < 1 || x + h > R.W - 1 || y - h < 1 || y + h > R.H - 1 ||
+    R.solids.some(q => x + h > q.x && x - h < q.x + q.w && y + h > q.y && y - h < q.y + q.h);
+  return [[0.5, 1.5], [0.5, -0.5], [-0.5, 0.5], [1.5, 0.5]].map(([dx, dy]) => [s.x + dx, s.y + dy])
+    .filter(([x, y]) => { if (blocked(x, y)) return false; const t = RULES.interactTarget(R, x, y); return t && t.k === 'cup' && t.s.id === s.id; });
+}
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: SHOTS + '/' + name + '.png', fullPage: true }); };
 
 // Two rooms: 5 tabs on their own server (blind cat, random layouts). The host picks the mode,
@@ -271,6 +282,16 @@ async function snakePit(browser) {
     const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
     srv.stdout.on('data', d => { log += d; if (log.includes('is running')) { clearTimeout(t); res(); } });
   });
+  // the test's own helper: from the spot it picks, E opens that container (not a closer one, not the keypad)
+  const misses = [];
+  for (const L of Rooms.LIST) {
+    const R = Rooms.getRoom(L.key, L.index);
+    for (const c of R.solids.filter(q => q.kind === 'cupboard')) {
+      const sp = spotsBeside(R, c)[0], t = sp && RULES.interactTarget(R, sp[0], sp[1]);
+      if (!t || t.k !== 'cup' || t.s.id !== c.id) misses.push(L.key + ' ' + L.index + ' ' + c.id);
+    }
+  }
+  ok(misses.length === 0, 'the test Runner can open every container in every room' + (misses.length ? ': misses ' + misses.join(', ') : ''));
   const browser = await chromium.launch();
   const errors = [];
   const tabs = [];
@@ -315,9 +336,9 @@ async function snakePit(browser) {
     const tp = async (x, y) => { cur.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(250); };
     const me = () => cur.last.rs[cur.start.role.runnerIndex];
     const besides = async s => {
-      for (const [dx, dy] of [[0.5, 1.5], [0.5, -0.5], [-0.5, 0.5], [1.5, 0.5]]) {
-        await tp(s.x + dx, s.y + dy);
-        if (Math.abs(me().x - (s.x + dx)) < 0.01 && Math.abs(me().y - (s.y + dy)) < 0.01) return;
+      for (const [x, y] of spotsBeside(R, s)) {
+        await tp(x, y);
+        if (Math.abs(me().x - x) < 0.01 && Math.abs(me().y - y) < 0.01) return;
       }
     };
 
