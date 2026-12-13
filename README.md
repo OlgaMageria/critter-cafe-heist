@@ -118,7 +118,7 @@ A who-is-who screen shows only the public jobs, never sides. Then each player's 
 - **The croissant can be taken.** A Runner next to the carrier (within 1 tile) presses **Space / E** to take it: `🥐 Ben took the croissant from Ana`. A villain cannot grab it and stall.
 - **One container per Runner per café minute.** Minutes count from when the café starts. A second try in the same minute does nothing, and only that Runner sees `🐾 You can open another one in 0:23`.
 - **A wrong code blocks that Runner's keypad for 30 s.** Other Runners can still try (the usual 3 s block for everyone stays).
-- The timer gets longer with more Runners: **5:00 + 40 s per Runner beyond the first, at most +2:00** (in Two rooms the extra comes when Part 2 starts). The cat gets gentler as usual.
+- The timer gets longer with more Runners: **5:00 + 40 s per Runner beyond the first, at most +2:00** (in Two rooms: 40 s per Runner beyond the second, added when Part 2 starts). The cat gets gentler as usual.
 
 **The lock-up vote.** Any player who is not locked up can start `🔒 Lock up Ana?`. Everyone in the round votes except the accused and players already locked up. The accused is locked up when **yes votes are more than half** of the voters (`floor(voters / 2) + 1`). You have **20 s** to vote, only one vote can run at a time, and the same player cannot be put up again for **30 s**. A locked Runner sits in a cage where they stand, cannot move or act, and drops the croissant at their feet if they carry it (anyone picks it up with Space / E). A locked Mapper or Clue Keeper keeps their screen but has no actions; on Meet it is on trust. Locking up an innocent costs nothing extra, and the accused's side stays secret until the end.
 
