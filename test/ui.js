@@ -329,10 +329,12 @@ async function mafiaPage(browser) {
       const truth = host.start.debug.truth;
       const empty = R0().solids.filter(s => s.kind === 'cupboard' && s.id !== truth);
       const kp = R0().keypad, np = { left: [1, 0], right: [-1, 0], top: [0, 1], bottom: [0, -1] }[R0().exit.side];
-      for (let i = 0; i < 40 && !(await ended()); i++) {
+      // (a crate "minute" is 1 s here: wait for the next one, so no crate is refused; a wrong code blocks that Runner's keypad for 30 s)
+      const t0 = Date.now();
+      for (let i = 0; Date.now() - t0 < 90000 && !(await ended()); i++) {
         const free = runnersOf().filter(t => !(host.last.lk || []).includes(t.id));
         const T = free[i % free.length];
-        if (i < empty.length) { await besides(T, empty[i]); await use(T); }
+        if (i < empty.length) { await besides(T, empty[i]); await use(T); await sleep(1100); }
         else { await tp(T, kp.x + np[0], kp.y + np[1]); T.server.send(JSON.stringify({ t: 'code', code: host.start.debug.code === '111' ? '222' : '111' })); await sleep(400); }
       }
     };
