@@ -1243,6 +1243,76 @@ async function mafiaVote() {
   await sleep(200);
 }
 
+// a locked-up Mapper / Clue Keeper loses their screen: it goes to whoever started the vote
+async function mafiaLockDesk() {
+  console.log('\n--- mafia: a locked-up Mapper or Clue Keeper hands over their screen ---');
+  const cs = await startMafia(6, 'D');
+  const adv = type => cs.find(c => !c.start.role.isRunner && c.start.role.advisors.some(a => a.type === type));
+  const mapper = adv('map'), keeper = adv('clue');
+  const runners = cs.filter(c => c.start.role.isRunner);
+  const types = c => c.start.role.advisors.map(a => a.type).join(',');
+  const lockUp = async (by, target, voters) => {
+    by.send({ t: 'vote', target: target.id });
+    await waitFor(() => cs[0].last.vote);
+    voters.forEach(c => c.send({ t: 'ballot', yes: true }));
+    await waitFor(() => cs[0].last.lk.includes(target.id));
+  };
+  await sleep(200);
+  ok(!mapper.start.again, 'a normal start is not marked as a hand-over');
+
+  // 1: the Clue Keeper is locked up by a Runner: the Runner gets the clues, the Clue Keeper sees nothing more
+  const r1 = runners[0], s1 = r1.starts, k1 = keeper.starts;
+  await lockUp(r1, keeper, cs.filter(c => c !== r1 && c !== keeper));
+  await waitFor(() => r1.starts > s1 && keeper.starts > k1);
+  ok(types(r1) === 'clue' && r1.start.role.isRunner, 'the Runner who started the vote now holds the clues (' + types(r1) + ')');
+  ok(types(keeper) === '' && !keeper.start.role.isRunner, 'the locked Clue Keeper holds nothing more');
+  ok(r1.start.again === 1 && keeper.start.again === 1, 'both screens are refreshed as a hand-over');
+  await waitFor(() => r1.secret && keeper.secret);
+  ok(r1.secret && r1.secret.side && keeper.secret && keeper.secret.locked, 'both get their own secret again');
+  const say = '📜 ' + keeper.name + ' is locked up, so ' + r1.name + ' now holds the clues and decoder card.';
+  ok(cs.every(c => c.toasts.includes(say)), 'everyone is told who holds the clues now (' + say + ')');
+  const t1 = (cs[0].roster || cs[0].start).team.find(t => t.id === r1.id);
+  ok(t1 && t1.holds.some(h => h.type === 'clue'), 'the team board shows the Runner holding the clues');
+
+  // 2: the Mapper is locked up by another Runner (the starter can always take it)
+  const r2 = runners[1], s2 = r2.starts;
+  await sleep(200);
+  await lockUp(r2, mapper, cs.filter(c => c !== r2 && c !== mapper && c !== keeper));
+  await waitFor(() => r2.starts > s2);
+  ok(types(r2) === 'map', 'the second starter now holds the map (' + types(r2) + ')');
+  ok(types(mapper) === '', 'the locked Mapper holds nothing more');
+  ok(!cs.some(c => !c.start.role.isRunner && c.start.role.advisors.length), 'no advisor screens are left with the locked players');
+  await waitFor(() => r2.secret);
+  ok(!!r2.secret.side, 'the new map holder keeps their side panel');
+
+  // 3: a locked Runner gives nothing away (they hold no screen)
+  const r3 = runners[2], s3 = r3.starts;
+  await sleep(200);
+  await lockUp(runners[3] || r1, r3, cs.filter(c => c !== r3 && !cs[0].last.lk.includes(c.id)));
+  await sleep(300);
+  ok(r3.starts === s3, 'locking a Runner sends no new screens');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// the Mapper locks up the Clue Keeper: the clues go under the map, and the Mapper keeps their seat
+async function mafiaLockDesk2() {
+  console.log('\n--- mafia: the Mapper takes the clues ---');
+  const cs = await startMafia(5, 'M');
+  const adv = type => cs.find(c => !c.start.role.isRunner && c.start.role.advisors.some(a => a.type === type));
+  const mapper = adv('map'), keeper = adv('clue'), s0 = mapper.starts;
+  await sleep(200);
+  mapper.send({ t: 'vote', target: keeper.id });
+  await waitFor(() => cs[0].last.vote);
+  cs.filter(c => c !== mapper && c !== keeper).forEach(c => c.send({ t: 'ballot', yes: true }));
+  await waitFor(() => mapper.starts > s0);
+  ok(mapper.start.role.advisors.map(a => a.type).join(',') === 'map,clue', 'the Mapper now holds the map, then the clues');
+  const t = (mapper.roster || mapper.start).team.find(x => x.id === mapper.id);
+  ok(t && t.types[0] === 'map', 'their seat is still the Mapper (' + (t && t.types.join(',')) + ')');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
 // a vote loses a voter (the need is recounted) or runs out of time (CCH_MAFIA_VOTE=2)
 async function mafiaVoteDrop() {
   console.log('\n--- mafia: vote with a dropout ---');
@@ -2108,6 +2178,8 @@ function snakeUnitTests() {
     for (let i = 0; i < 8 && !voteChecked && (!onlyNames || onlyNames.includes('mafiaVote')); i++) await run(mafiaVote, {});
     if (!onlyNames || onlyNames.includes('mafiaVote')) ok(voteChecked, 'the locked-villain checks ran against a villain Runner');
     await run(mafiaVoteDrop, { CCH_MAFIA_VOTE: '2' });
+    await run(mafiaLockDesk);
+    await run(mafiaLockDesk2);
     await run(mafiaEnd, { CCH_MAFIA_MINUTE: '0.1', CCH_DROP_SECONDS: '2' });
     await run(mafiaSwapEnd, {});
     await run(mafiaFallback, {});

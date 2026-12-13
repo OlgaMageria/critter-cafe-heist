@@ -474,7 +474,7 @@ const runnersInfo = () => game.runnerIds.map(id => {
   return { id, name: rp ? rp.name : '?', avatar: rp ? rp.avatar : '🐭' };
 });
 
-function sendStart(p) {
+function sendStart(p, again) {
   if (!game) return;
   const role = game.roles.get(p.id) || { spectator: true, isRunner: false, runnerIndex: -1, advisors: [] };
   const msg = {
@@ -486,6 +486,7 @@ function sendStart(p) {
   };
   if (game.part === 3) msg.need = R.snake.need;
   if (game.mafia) msg.mafia = 1;
+  if (again) msg.again = 1; // the same round, new screens (a hand-over): no "who you are" card, no start sound
   if (DEBUG && game.part !== 3) msg.debug = game.part === 1 ? { keys: game.keys } : { code: game.code, truth: game.truth, decoder: game.door.decoder, noteSyms: game.door.noteSyms };
   if (DEBUG && game.mafia && msg.debug) {
     const m = game.mafia;
@@ -545,7 +546,7 @@ const runnerOf = id => game && game.runners.find(r => r.id === id);
 function mafiaResult(reason) {
   const g = game, m = g.mafia;
   // (a late joiner who took a Runner's seat leaves the old player a spectator: no seat, no points, no tally)
-  const seats = new Map(g.team.filter(t => t.isRunner || t.types.length).map(t => [t.id, t.isRunner ? 'runner' : t.types.includes('map') ? 'map' : 'clue']));
+  const seats = new Map(g.team.filter(t => t.isRunner || t.types.length).map(t => [t.id, t.isRunner ? 'runner' : t.types[0] === 'map' ? 'map' : 'clue']));
   const nameOf = id => { const t = g.team.find(x => x.id === id); return t ? t.name : '?'; };
   const who = t => ({ id: t.id, name: t.name, avatar: t.avatar });
   const res = {
@@ -788,7 +789,7 @@ function croissantReach(rn, ridx) {
 const eligibleFor = target => game.team.filter(t => { const p = players.get(t.id); return p && p.connected && t.id !== target && !game.mafia.locked.has(t.id); }).map(t => t.id);
 const nameOfId = id => { const p = players.get(id); return p ? p.name : 'A player'; };
 // res: what Mafia.cast / Mafia.tick said about the vote on `target`
-function settleVote(res, target) {
+function settleVote(res, target, by) {
   const g = game;
   if (res === 'locked') {
     toast(`🔒 ${nameOfId(target)} is locked up!`);
@@ -797,6 +798,7 @@ function settleVote(res, target) {
       rn.input = { dx: 0, dy: 0 };
       if (g.runners[g.carrier] === rn) { g.cd = { x: r2(rn.x), y: r2(rn.y) }; g.carrier = -1; } // the croissant stays where they stood
     }
+    passLockedDesk(target, by);
   } else if (res === 'failed') toast(`🔓 Not enough votes: ${nameOfId(target)} stays free.`);
 }
 const WHY_NOT = { busy: 'A vote is already running.', locked: 'Locked players cannot start a vote or be voted on.', self: 'You cannot lock yourself up.' };
@@ -805,7 +807,7 @@ function startLockVote(p, target) {
   if (!inRound(p.id) || !inRound(target)) return;
   const why = Mafia.startVote(m, p.id, target, eligibleFor(target));
   if (!why) { // (the starter's yes may already be enough in a tiny round)
-    settleVote(Mafia.cast(m, p.id, true, eligibleFor(target)), target);
+    settleVote(Mafia.cast(m, p.id, true, eligibleFor(target)), target, p.id);
     return;
   }
   send(p, { t: 'toast', text: why === 'cool' ? `🔒 You can start another vote in ${Math.ceil(m.voteCool.get(p.id))} s.` : WHY_NOT[why] });
@@ -813,7 +815,29 @@ function startLockVote(p, target) {
 function castBallot(p, yes) {
   const m = game.mafia, v = m.vote;
   if (!v || !inRound(p.id) || p.id === v.by) return; // the starter always counts as yes
-  settleVote(Mafia.cast(m, p.id, !!yes, eligibleFor(v.target)), v.target);
+  settleVote(Mafia.cast(m, p.id, !!yes, eligibleFor(v.target)), v.target, v.by);
+}
+// A locked-up Mapper or Clue Keeper loses their screen: the map or the clues (with the decoder card) go to
+// whoever started the vote, or, if they can't take it, to a random free Runner. That may well be a villain
+// who talked the crew into it. The locked player keeps their seat (for the points), but sees nothing more.
+function passLockedDesk(lockedId, byId) {
+  const g = game, m = g.mafia, role = g.roles.get(lockedId);
+  const list = (role && role.advisors) || [];
+  if (!list.length) return;
+  const free = id => { const p = players.get(id), rn = runnerOf(id); return !!(p && p.connected && id !== lockedId && inRound(id) && !m.locked.has(id) && !(rn && rn.out)); };
+  let to = free(byId) ? byId : null;
+  if (!to) { const rs = g.runners.filter(r => free(r.id)); if (rs.length) to = rs[Math.floor(Math.random() * rs.length)].id; }
+  if (!to) return; // nobody can take it: the locked player keeps it
+  const dest = g.roles.get(to);
+  role.advisors = [];
+  dest.advisors.push(...list.map(a => Object.assign({}, a)));
+  const lt = g.team.find(t => t.id === lockedId), tt = g.team.find(t => t.id === to);
+  if (lt) lt.holds = []; // (their types stay: that is their seat)
+  if (tt) { tt.types = [...new Set(dest.advisors.map(a => a.type))]; tt.holds = dest.advisors.map(holding); }
+  const what = list.some(a => a.type === 'clue') ? '📜 the clues and decoder card' : '🗺️ the map';
+  toast(`${what.slice(0, 2)} ${nameOfId(lockedId)} is locked up, so ${nameOfId(to)} now holds ${what.slice(3)}.`);
+  for (const id of [lockedId, to]) { const p = players.get(id); if (p && p.connected) { sendStart(p, true); sendSecret(p); } }
+  for (const p of players.values()) if (p.id !== lockedId && p.id !== to) send(p, { t: 'roster', runners: runnersInfo(), team: g.team });
 }
 function takeCroissant(rn, ridx, t) {
   const g = game;
@@ -1132,10 +1156,10 @@ function update(dt) {
   g.doorCool = Math.max(0, g.doorCool - dt);
   g.keyCool = Math.max(0, g.keyCool - dt);
   if (g.mafia) {
-    const v = g.mafia.vote, target = v && v.target;
+    const v = g.mafia.vote, target = v && v.target, by = v && v.by;
     const res = Mafia.tick(g.mafia, dt);
-    if (res) settleVote(res, target);
-    else if (g.mafia.vote) settleVote(Mafia.cast(g.mafia, null, true, eligibleFor(target)), target); // someone dropped out: the need is recounted
+    if (res) settleVote(res, target, by);
+    else if (g.mafia.vote) settleVote(Mafia.cast(g.mafia, null, true, eligibleFor(target)), target, by); // someone dropped out: the need is recounted
     announceDark();
   }
 
@@ -1276,7 +1300,8 @@ function handOverClues(leaver) {
     m.to.holds = role.advisors.map(holding);
     const np = players.get(m.to.id);
     toast(`${m.list[0].type === 'clue' ? '📜' : '🗺️'} ${leaver.name} left, so ${np.name} now holds ${m.what}.`);
-    sendStart(np);
+    sendStart(np, true);
+    if (game.mafia) sendSecret(np);
   }
   if (moves.length) for (const p of players.values()) send(p, { t: 'roster', runners: runnersInfo(), team: game.team });
   return true;

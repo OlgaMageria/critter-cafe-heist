@@ -427,6 +427,34 @@ async function mafiaPage(browser) {
     ok(!(await c1.page.isVisible('#voteCard')), 'the vote card goes away');
     await shot(mapper.page, '25-mafia-locked');
 
+    // a locked-up Clue Keeper or Mapper hands over their screen to the Runner who started the vote
+    const lockBy = async (by, target) => {
+      await by.page.click('#lockBtn'); await sleep(200);
+      await by.page.click('#lockList button[data-id="' + target.id + '"]'); await sleep(400);
+      for (const t of tabs) {
+        if ((host.last.lk || []).includes(target.id)) break;
+        if (t !== by && await t.page.isVisible('#voteCard .yes')) { await t.page.click('#voteCard .yes'); await sleep(300); }
+      }
+      await sleep(600);
+    };
+    await lockBy(c1, keeper);
+    ok((host.last.lk || []).includes(keeper.id), 'the Clue Keeper is locked up');
+    ok((await c1.page.textContent('#secretPanel')).includes('📜 Clues'), 'the Runner who started it reads the clues in their right panel');
+    ok(await c1.page.evaluate(() => document.body.classList.contains('mafiarun')) && (await c1.page.$$('#panels .card')).length === 0, 'and keeps the Runner layout (no clue card)');
+    ok(!(await c1.page.isVisible('#sideCard')), 'no "who you are" card again');
+    ok((await keeper.page.textContent('#roleBadge')).includes('Locked up') && (await keeper.page.$$('#panels .card')).length === 0, 'the Clue Keeper\'s screen is gone');
+    await shot(c1.page, '25b-mafia-clues-runner');
+    const c2 = crew[1];
+    if (c2) {
+      await lockBy(c2, mapper);
+      ok((host.last.lk || []).includes(mapper.id), 'the Mapper is locked up');
+      ok(await c2.page.isVisible('#panels canvas'), 'the Runner who started it has the map under their view');
+      ok((await mapper.page.$$('#panels .card')).length === 0, 'the Mapper\'s map is gone');
+      await c2.page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)); await sleep(300);
+      await shot(c2.page, '25c-mafia-map-runner');
+      await c2.page.evaluate(() => window.scrollTo(0, 0));
+    }
+
     // the end: villains revealed, personal points, the leaderboard
     await bust();
     ok(await ended(), 'the round ends');

@@ -215,7 +215,7 @@ body.mafiarun .hud{padding-right:132px} /* the Sound button sits up there */
 body.mafiarun #app{padding-bottom:8px}
 body.mafiarun #sharedTitle,body.mafiarun #hint{display:none}
 .layout.mafia{grid-template-columns:minmax(0,4fr) minmax(0,1fr);align-items:stretch}
-.layout.mafia #panels{display:none}
+.layout.mafia #panels{grid-column:1/-1;grid-row:2} /* a map handed over from a locked-up Mapper: under the view (the page scrolls) */
 .layout.mafia #shared{margin:0 auto}
 .secret{contain:size;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
 .secret .sbox{border:3px solid var(--ink);border-radius:14px;padding:6px 10px;background:#fff;font-size:15px}
@@ -224,6 +224,7 @@ body.mafiarun #sharedTitle,body.mafiarun #hint{display:none}
 .secret .side.villain{background:#e7d7ff}
 .secret .side small{display:block;font-size:14px;font-weight:600}
 .secret .trick{background:#fff1b8}
+.secret .clues{background:#fdf1e1;font-size:14px}
 .secret .fact{font-weight:600;font-size:16px}
 .secret .dim{color:#7a5c4d}
 .secret .wait{background:#ffe0e0;font-weight:600}
@@ -675,7 +676,9 @@ body.touch #voteCard{bottom:140px}
     const ra = (runnersInfo[myIdx] && runnersInfo[myIdx].avatar) || '🐭';
     let badge;
     if (me.spectator) badge = '⏳ You\'re in! You play from the next round';
+    else if (isRunner && adv.length && m.mafia) badge = ra + ' Runner ' + (runnersInfo.length > 1 ? (myIdx + 1) + ' ' : '') + '+ ' + [...new Set(adv.map(a => a.type))].map(t => (t === 'map' ? '🗺️ the map' : '📜 the clues')).join(' + ');
     else if (isRunner && adv.length) badge = ra + ' Runner + all specialist screens (solo test)';
+    else if (m.mafia && !isRunner && !adv.length) badge = '🔒 Locked up: your screen went to someone else';
     else if (isRunner && pit) badge = ra + ' Every critter for themselves!';
     else if (isRunner && part === 1) badge = ra + (myIdx === 0 ? ' You are Runner A: the exit room' : ' You are Runner B: the back room');
     else if (isRunner) badge = ra + (many ? ' You are Runner ' + (myIdx + 1) + ' of ' + runnersInfo.length + '!' : ' You are the Runner!');
@@ -706,6 +709,7 @@ body.touch #voteCard{bottom:140px}
     // specialist panels
     const pbox = $('#panels'); pbox.innerHTML = ''; panels = [];
     adv.forEach(a => {
+      if (m.mafia && isRunner && a.type === 'clue') return; // a mafia Runner reads handed-over clues in their right panel
       const card = document.createElement('div');
       if (a.type === 'clue' && a.keySets) {
         // Part 1 of Two rooms: clues for the keys, one set per room
@@ -773,8 +777,8 @@ body.touch #voteCard{bottom:140px}
       pbox.appendChild(card);
     });
     const solo = adv.length === 0;
-    mafiaOn = !!m.mafia; secret = null; sidePending = mafiaOn && !me.spectator; teamList = m.team || []; myBallot = '';
-    mafiaRun = mafiaOn && isRunner && solo; // a Runner of a mafia round: the view fits the screen, the secret panel on the right
+    mafiaOn = !!m.mafia; secret = null; sidePending = mafiaOn && !me.spectator && !m.again; teamList = m.team || []; myBallot = '';
+    mafiaRun = mafiaOn && isRunner; // a Runner of a mafia round: the view fits the screen, the secret panel on the right
     $('#layout').classList.toggle('solo', solo && !mafiaRun);
     $('#layout').classList.toggle('mafia', mafiaRun);
     document.body.classList.toggle('mafiarun', mafiaRun);
@@ -793,7 +797,7 @@ body.touch #voteCard{bottom:140px}
     show('game');
     fitMafia();
     if (m.intro > 0) playIntro(m);
-    else { hideIntro(true); SFX.play('start'); }
+    else { hideIntro(true); if (!m.again) SFX.play('start'); }
   }
 
   // ----- "who is who" intro: everyone sees every player appear, name first, then their role -----
@@ -884,7 +888,7 @@ body.touch #voteCard{bottom:140px}
     (team || []).forEach(t => {
       const c = chipHTML({ avatar: t.avatar, name: t.name }, t.isRunner ? 'runner' : '');
       const hold = document.createElement('span'); hold.className = 'hold';
-      hold.textContent = t.isRunner ? (part === 1 ? (t.runnerIndex === 0 ? 'Runner A · exit room' : 'Runner B · back room') : 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '')) : holdText(t);
+      hold.textContent = t.isRunner ? (part === 1 ? (t.runnerIndex === 0 ? 'Runner A · exit room' : 'Runner B · back room') : 'Runner' + (many ? ' ' + (t.runnerIndex + 1) : '')) + (mafiaOn && t.holds && t.holds.length ? ' · ' + holdText(t) : '') : holdText(t);
       c.appendChild(hold);
       if (t.isRunner) runnerChips[t.runnerIndex] = c;
       tb.appendChild(c);
@@ -1015,6 +1019,11 @@ body.touch #voteCard{bottom:140px}
       line(tb, '→ lights out ' + R.mafia.loTime + ' s (' + m.trick.left + ' left)');
       if (m.trick.left > 0 && m.trick.wait > 0) line(tb, '⏳ ready again in ' + m.trick.wait + ' s', 'dim');
     }
+    ((me && me.advisors) || []).filter(a => a.type === 'clue' && a.statements).forEach(a => {
+      const cb = box('clues', '📜 Clues: the 🥐 is in ONE ' + noun);
+      a.statements.forEach(st => line(cb, '• ' + st));
+      if (a.decoder && a.decoder.length) line(cb, '🔢 ' + a.decoder.map(d => d.sym + '=' + d.digit).join('  '));
+    });
     const nb = box('notes', '📝 Notes read');
     const read = (m.notes || []).map((sym, i) => (sym ? '#' + (i + 1) + ' = ' + sym : null)).filter(Boolean);
     if (read.length) read.forEach(t => line(nb, t)); else line(nb, 'None yet. Only you see what you read.', 'dim');
@@ -1029,7 +1038,8 @@ body.touch #voteCard{bottom:140px}
     if (!mafiaRun || screen !== 'game') return;
     const c = sharedCanvas, ch = c.getBoundingClientRect().height;
     if (!ch) return;
-    const other = $('#app').getBoundingClientRect().height - ch;
+    const pb = $('#panels'), below = pb.children.length ? pb.getBoundingClientRect().height + 16 : 0; // (a handed-over map scrolls)
+    const other = $('#app').getBoundingClientRect().height - ch - below;
     const w = Math.max(240, Math.floor((window.innerHeight - other - 2) * D.W / D.H));
     if (Math.abs((parseFloat(c.style.maxWidth) || 0) - w) > 1) c.style.maxWidth = w + 'px';
   }
@@ -1626,7 +1636,7 @@ body.touch #voteCard{bottom:140px}
         V.pop = croAt === null ? null : (t - croAt) / 1000;
       }
       // a Runner only sees their own flashlight; specialists (and Runners who are out) see all of them
-      const own = (me && me.isRunner && !(me.advisors || []).length && !myOut() && myIdx >= 0) ? [myIdx] : null;
+      const own = (me && me.isRunner && (mafiaRun || !(me.advisors || []).length) && !myOut() && myIdx >= 0) ? [myIdx] : null;
       const opts = own ? { light: own } : {};
       // Mafia: caged Runners, and lights-out (everyone's screen goes dark, except the villain's own light on their screen)
       const lockedIdx = mafiaOn && S ? runnersInfo.map((r, i) => (lockedIds().includes(r.id) ? i : -1)).filter(i => i >= 0) : [];
