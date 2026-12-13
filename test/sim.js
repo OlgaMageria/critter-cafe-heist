@@ -1023,6 +1023,25 @@ function unitTests() {
   for (let x = 1.3; x < 15; x += 0.5) for (let y = 1.3; y < 9; y += 0.5) if (!RULES.interactTarget(room, x, y)) far++;
   ok(far > 50, 'most of the floor has nothing to interact with (' + far + ' spots)');
 
+  const mst = (o) => ({ mf: 1, car: 1, cd: null, lockedIdx: [], rs: [{ x: 0, y: 0, o: 0 }, { x: 0.8, y: 0, o: 0 }], ...o });
+  ok(RULES.croissantTargets(mst({ mf: 0 }), 0, 0, 0, 1).length === 0, 'no mafia round: nothing to take');
+  const tk = RULES.croissantTargets(mst(), 0, 0, 0, 1);
+  ok(tk.length === 1 && tk[0].k === 'take' && tk[0].i === 1 && Math.abs(tk[0].d - 0.8) < 1e-9, 'next to the carrier you can take the croissant');
+  ok(RULES.croissantTargets(mst({ rs: [{ x: 0, y: 0, o: 0 }, { x: 1.2, y: 0, o: 0 }] }), 0, 0, 0, 1).length === 0, 'too far from the carrier: no take');
+  ok(RULES.croissantTargets(mst(), 1, 0.8, 0, 1).length === 0, 'the carrier cannot take it from themself');
+  ok(RULES.croissantTargets(mst({ lockedIdx: [1] }), 0, 0, 0, 1).length === 0, 'a locked carrier is not a target');
+  ok(RULES.croissantTargets(mst({ rs: [{ x: 0, y: 0, o: 0 }, { x: 0.8, y: 0, o: 1 }] }), 0, 0, 0, 1).length === 0, 'a carrier who is out is not a target');
+  ok(RULES.croissantTargets(mst({ car: -1 }), 0, 0, 0, 1).length === 0, 'nobody carries it: no take');
+  const pk = RULES.croissantTargets(mst({ car: -1, cd: { x: 0.5, y: 0 } }), 0, 0, 0, 1);
+  ok(pk.length === 1 && pk[0].k === 'pick' && Math.abs(pk[0].d - 0.5) < 1e-9, 'a dropped croissant within reach can be picked up');
+  ok(RULES.croissantTargets(mst({ car: -1, cd: { x: 1.5, y: 0 } }), 0, 0, 0, 1).length === 0, 'a dropped croissant out of reach: no pick');
+  const fakeR = { notes: [], keypad: { x: 99, y: 99 }, keypadRange: 1, interactRange: 1.2, solids: [{ kind: 'cupboard', id: 'c', name: 'Top', x: 1, y: 0, w: 0, h: 0 }] };
+  ok(RULES.interactTarget(fakeR, 0, 0).k === 'cup' && RULES.interactTarget(fakeR, 0, 0, []).k === 'cup', 'without extra the container still wins');
+  ok(RULES.interactTarget(fakeR, 0, 0, [{ k: 'take', i: 1, d: 0.6 }]).k === 'take', 'a take at 0.6 beats a container at 1.0');
+  ok(RULES.interactTarget(fakeR, 0, 0, [{ k: 'take', i: 1, d: 0.9 }, { k: 'pick', d: 1.1 }]).d === 0.9, 'the closest extra wins');
+  ok(RULES.promptText(fakeR, { k: 'take', i: 1, d: 0.6 }, {}, 0).text === 'Take the croissant' && RULES.promptText(fakeR, { k: 'take', i: 1, d: 0.6 }, {}, 0).btn === 'TAKE', 'the take prompt');
+  ok(RULES.promptText(fakeR, { k: 'pick', d: 0.5 }, {}, 0).text === 'Pick up the croissant' && RULES.promptText(fakeR, { k: 'pick', d: 0.5 }, {}, 0).btn === 'TAKE', 'the pick prompt');
+
   const TwoR = require('../rooms/two.js');
   const tr = TwoR.buildTwoRoom('kitchen', 0, false);
   const aSide = tr.halves[0].x0 > tr.middle ? tr.middle + 1.5 : tr.middle - 0.5;
