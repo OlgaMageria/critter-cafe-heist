@@ -81,6 +81,12 @@
       crumbBase: 4, crumbPer3: 1, crumbMax: 8,
       holeReach: 0.75, pickReach: 0.55, eatReach: 0.6
     },
+    // Mafia: a few villain critters hide among the Runners (5+ players). Times in seconds, ranges in tiles.
+    mafia: {
+      min: 5, villains: [[5, 1], [7, 2], [12, 3]],
+      loTime: 3, loUses: 2, loWait: 20, crateEvery: 60, padBlock: 30,
+      extraRunnerTime: 40, extraCap: 120, voteTime: 20, voteCool: 30, takeRange: 1.0
+    },
     // Opening a wrong container: alarm penalty, and the guard goes on alert for a while
     wrongPenalty: 25,
     alertSeconds: 8,

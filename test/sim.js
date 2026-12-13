@@ -1090,6 +1090,102 @@ function unitTests() {
   }
   ok(badDoor === 0, 'every door has distinct digits per symbol, 3 distinct notes and a matching 3-digit code');
   snakeUnitTests();
+  mafiaUnitTests();
+}
+
+// ----- Mafia (mafia.js): seats, facts and tricks -----
+function mafiaUnitTests() {
+  const Mafia = require('../mafia.js');
+  console.log('\n--- mafia: dealing ---');
+  ok([[4, 0], [5, 1], [6, 1], [7, 2], [11, 2], [12, 3], [15, 3]].every(([n, v]) => Mafia.villainCount(n) === v), 'villains: 0 under 5 players, 1 with 5-6, 2 with 7-11, 3 with 12+');
+  let badSeat = 0;
+  for (let n = 5; n <= 15; n++) {
+    const order = Array.from({ length: n }, (_, i) => ({ id: 'p' + i }));
+    for (let rot = 0; rot < n + 2; rot++) {
+      const s = Mafia.dealSeats(order, rot, []);
+      const all = [s.mapperId, s.clueId, ...s.runnerIds];
+      if (new Set(all).size !== n || s.runnerIds.length !== n - 2) badSeat++;
+      if (s.villains.length !== Mafia.villainCount(n) || new Set(s.villains).size !== s.villains.length || s.villains.some(v => !all.includes(v))) badSeat++;
+      if (s.mapperId !== 'p' + (rot % n) || s.clueId !== 'p' + ((rot + 1) % n)) badSeat++;
+    }
+  }
+  ok(badSeat === 0, 'every deal has 1 Mapper, 1 Clue Keeper, n-2 Runners, all different, and the right number of villains');
+  const six = Array.from({ length: 6 }, (_, i) => ({ id: 'p' + i }));
+  let again = 0;
+  for (let i = 0; i < 200; i++) if (Mafia.dealSeats(six, i, ['p3']).villains.includes('p3')) again++;
+  ok(again === 0, 'last round\'s villain is not picked again while others are available');
+  const five = Array.from({ length: 5 }, (_, i) => ({ id: 'p' + i }));
+  ok(Mafia.dealSeats(five, 0, ['p0', 'p1', 'p2', 'p3', 'p4']).villains.length === 1, 'and if everyone was a villain, one is still picked');
+
+  const door = makeDoor();
+  let badSplit = 0;
+  for (let i = 0; i < 200; i++) {
+    const d = makeDoor(), sp = Mafia.splitDecoder(d.decoder, d.noteSyms);
+    const u = sp.keeper.concat(sp.rest);
+    if (sp.keeper.length !== 3 || sp.rest.length !== 3 || new Set(u.map(e => e.sym)).size !== 6 || !d.decoder.every(e => u.includes(e))) badSplit++;
+    if (!sp.rest.some(e => d.noteSyms.includes(e.sym))) badSplit++;
+  }
+  ok(badSplit === 0, 'the decoder splits 3 + 3 and the Clue Keeper never holds every code symbol');
+
+  const room = Rooms.getRoom('kitchen', 0);
+  const cups = room.solids.filter(s => s.kind === 'cupboard');
+  const truth = cups[0].id;
+  let badFact = 0, cupFacts = 0, keeperFacts = 0, restFacts = 0;
+  for (let i = 0; i < 100; i++) {
+    const d = makeDoor(), sp = Mafia.splitDecoder(d.decoder, d.noteSyms);
+    const f3 = Mafia.makeFacts(['a', 'b', 'c'], { keeper: sp.keeper, rest: sp.rest, cups, truth, noun: room.noun });
+    const v = [...f3.values()];
+    if (v.filter(f => f.kind === 'cup').length !== 1) badFact++;
+    if (v.filter(f => f.kind === 'dec' && sp.keeper.some(e => e.sym === f.sym)).length < 1) badFact++;
+    if (v.filter(f => f.kind === 'dec' && sp.rest.some(e => e.sym === f.sym)).length < 1) badFact++;
+    const f6 = Mafia.makeFacts(['a', 'b', 'c', 'd', 'e', 'f'], { keeper: sp.keeper, rest: sp.rest, cups, truth, noun: room.noun });
+    const v6 = [...f6.values()];
+    if (!sp.rest.every(e => v6.some(f => f.kind === 'dec' && f.sym === e.sym))) badFact++;
+    const f1 = Mafia.makeFacts(['a'], { keeper: sp.keeper, rest: sp.rest, cups, truth, noun: room.noun }).get('a');
+    if (f1.kind !== 'dec' || !sp.rest.some(e => e.sym === f1.sym)) badFact++;
+    for (const f of v.concat(v6)) {
+      if (f.kind === 'cup') { cupFacts++; if (f.cup === truth || !f.text.startsWith('It is NOT the ') || !f.text.endsWith(' ' + room.noun + '.')) badFact++; }
+      else if (d.decoder.find(e => e.sym === f.sym).digit !== f.digit || f.text !== f.sym + ' = ' + f.digit) badFact++;
+    }
+  }
+  ok(badFact === 0 && cupFacts > 0, 'facts: one crate fact + one from each decoder half with 3 Runners, never the truth, digits right, all 3 rest symbols with 6 Runners (' + badFact + ' bad)');
+
+  const boxes = [{ x: 2, y: 2, near: 'Sink' }, { x: 5, y: 5, near: 'Table' }];
+  let badTrick = 0, boxTricks = 0;
+  for (let i = 0; i < 300; i++) {
+    const t = Mafia.makeTricks(['v1', 'v2'], { cups, truth, notes: 3, boxes, noun: room.noun });
+    const a = t.get('v1'), b = t.get('v2');
+    if (JSON.stringify(a.trig) === JSON.stringify(b.trig)) badTrick++;
+    for (const x of [a, b]) {
+      if (x.trig.k === 'cup' && x.trig.id === truth) badTrick++;
+      if (x.trig.k === 'note' && !(x.trig.i >= 0 && x.trig.i < 3 && x.text === 'Read note ' + (x.trig.i + 1))) badTrick++;
+      if (x.trig.k === 'box') { boxTricks++; if (!(x.trig.i >= 0 && x.trig.i < boxes.length) || !x.text.endsWith('next to the ' + boxes[x.trig.i].near.toLowerCase())) badTrick++; }
+      if (x.trig.k === 'pad' && x.text !== 'Open the door keypad') badTrick++;
+      if (!x.text) badTrick++;
+    }
+  }
+  ok(badTrick === 0 && boxTricks > 0, 'tricks: different per villain, never the croissant\'s crate, notes and boxes in range, box text names the furniture (' + badTrick + ' bad)');
+
+  const seats = Mafia.dealSeats(Array.from({ length: 8 }, (_, i) => ({ id: 'p' + i })), 3, []);
+  const clues = ['c1', 'c2'], keeper = [{ sym: 'x', digit: 1 }];
+  const roles = Mafia.buildRoles(seats, { clues, keeper, labelIds: ['a', 'b'] });
+  const ck = roles.get(seats.clueId).advisors[0], mp = roles.get(seats.mapperId).advisors[0];
+  ok(roles.size === 8 && ck.type === 'clue' && ck.statements === clues && ck.decoder === keeper && ck.decParts === 2 && ck.decPart === 0 && ck.parts === 1 && ck.part === 0, 'the Clue Keeper holds all clues and exactly the keeper half');
+  ok(mp.type === 'map' && mp.labelIds.length === 2 && !roles.get(seats.mapperId).isRunner, 'the Mapper gets a map');
+  ok(seats.runnerIds.every((id, i) => { const r = roles.get(id); return r.isRunner && r.runnerIndex === i && r.advisors.length === 0; }), 'Runners are indexed 0..n-3 with no advisor jobs');
+
+  const h = room.runner.half;
+  const solidAt = (x, y, r) => room.solids.some(s => x + r > s.x && x - r < s.x + s.w && y + r > s.y && y - r < s.y + s.h);
+  const free = (x, y) => !(x - h < 1 || x + h > room.W - 1 || y - h < 1 || y + h > room.H - 1 || solidAt(x, y, h));
+  for (const [key, idx] of [['kitchen', 0], ['office', 0], ['storeroom', 0]]) {
+    const rm = Rooms.getRoom(key, idx);
+    const rh = rm.runner.half;
+    const rfree = (x, y) => !(x - rh < 1 || x + rh > rm.W - 1 || y - rh < 1 || y + rh > rm.H - 1 || rm.solids.some(s => x + rh > s.x && x - rh < s.x + s.w && y + rh > s.y && y - rh < s.y + s.h));
+    const sp = Mafia.startSpots(rm.starts, 6, rfree), sp15 = Mafia.startSpots(rm.starts, 15, rfree);
+    let apart = true;
+    for (let i = 0; i < sp.length; i++) for (let j = 0; j < i; j++) if (dd(sp[i].x, sp[i].y, sp[j]) < 0.5) apart = false;
+    ok(sp.length === 6 && sp.slice(0, 4).every((p, i) => p.x === rm.starts[i].x && p.y === rm.starts[i].y) && sp.every(p => rfree(p.x, p.y)) && apart && sp15.length === 15 && sp15.every((p, i) => rfree(p.x, p.y) && sp15.every((q, j) => j >= i || dd(p.x, p.y, q) >= 0.5)), 'start spots in ' + key + ': 6 free spots, the first 4 are the room\'s, all 0.5+ apart');
+  }
 }
 
 // ----- Part 3: the Snake Pit (snake.js, the tally in scoring.js) -----
