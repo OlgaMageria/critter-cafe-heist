@@ -1096,6 +1096,7 @@ function unitTests() {
 // ----- Mafia (mafia.js): seats, facts and tricks -----
 function mafiaUnitTests() {
   const Mafia = require('../mafia.js');
+  const BASE = require('../public/room.js');
   console.log('\n--- mafia: dealing ---');
   ok([[4, 0], [5, 1], [6, 1], [7, 2], [11, 2], [12, 3], [15, 3]].every(([n, v]) => Mafia.villainCount(n) === v), 'villains: 0 under 5 players, 1 with 5-6, 2 with 7-11, 3 with 12+');
   let badSeat = 0;
@@ -1117,7 +1118,6 @@ function mafiaUnitTests() {
   const five = Array.from({ length: 5 }, (_, i) => ({ id: 'p' + i }));
   ok(Mafia.dealSeats(five, 0, ['p0', 'p1', 'p2', 'p3', 'p4']).villains.length === 1, 'and if everyone was a villain, one is still picked');
 
-  const door = makeDoor();
   let badSplit = 0;
   for (let i = 0; i < 200; i++) {
     const d = makeDoor(), sp = Mafia.splitDecoder(d.decoder, d.noteSyms);
@@ -1174,9 +1174,6 @@ function mafiaUnitTests() {
   ok(mp.type === 'map' && mp.labelIds.length === 2 && !roles.get(seats.mapperId).isRunner, 'the Mapper gets a map');
   ok(seats.runnerIds.every((id, i) => { const r = roles.get(id); return r.isRunner && r.runnerIndex === i && r.advisors.length === 0; }), 'Runners are indexed 0..n-3 with no advisor jobs');
 
-  const h = room.runner.half;
-  const solidAt = (x, y, r) => room.solids.some(s => x + r > s.x && x - r < s.x + s.w && y + r > s.y && y - r < s.y + s.h);
-  const free = (x, y) => !(x - h < 1 || x + h > room.W - 1 || y - h < 1 || y + h > room.H - 1 || solidAt(x, y, h));
   for (const [key, idx] of [['kitchen', 0], ['office', 0], ['storeroom', 0]]) {
     const rm = Rooms.getRoom(key, idx);
     const rh = rm.runner.half;
@@ -1186,6 +1183,93 @@ function mafiaUnitTests() {
     for (let i = 0; i < sp.length; i++) for (let j = 0; j < i; j++) if (dd(sp[i].x, sp[i].y, sp[j]) < 0.5) apart = false;
     ok(sp.length === 6 && sp.slice(0, 4).every((p, i) => p.x === rm.starts[i].x && p.y === rm.starts[i].y) && sp.every(p => rfree(p.x, p.y)) && apart && sp15.length === 15 && sp15.every((p, i) => rfree(p.x, p.y) && sp15.every((q, j) => j >= i || dd(p.x, p.y, q) >= 0.5)), 'start spots in ' + key + ': 6 free spots, the first 4 are the room\'s, all 0.5+ apart');
   }
+
+  console.log('\n--- mafia: rules ---');
+  const M = BASE.mafia, mk = (villains, over) => Mafia.create(Object.assign({ villains, facts: new Map(), tricks: new Map(), t0: 0 }, over || {}));
+  // negative rotation still deals
+  ok(Mafia.dealSeats(five, -1, []).mapperId === 'p4', 'a negative rotation wraps around');
+  // crate: one container per Runner per café minute
+  let m = mk(['v']);
+  ok(Mafia.crateWait(m, 'a', 5) === 0, 'a fresh Runner may open a crate');
+  Mafia.crateUsed(m, 'a', 5);
+  ok(Mafia.crateWait(m, 'a', 25) === 35 && Mafia.crateWait(m, 'a', 65) === 0 && Mafia.crateWait(m, 'b', 25) === 0, 'crate: waits until the next minute, others unaffected');
+  m = mk(['v'], { t0: 100 });
+  Mafia.crateUsed(m, 'a', 105);
+  ok(Mafia.crateWait(m, 'a', 145) === 15 && Mafia.crateWait(m, 'a', 160) === 0, 'crate minutes count from the café start (t0)');
+  // keypad
+  m = mk(['v']);
+  Mafia.padBad(m, 'a');
+  ok(Mafia.padWait(m, 'a') === M.padBlock && Mafia.padWait(m, 'b') === 0, 'a wrong code blocks that Runner for ' + M.padBlock + ' s only');
+  Mafia.tick(m, 30);
+  ok(Mafia.padWait(m, 'a') === 0, 'the keypad block counts down');
+  // lights-out
+  const tricks = new Map([['v', { trig: { k: 'note', i: 1 }, text: 'Read note 2' }], ['w', { trig: { k: 'pad' }, text: 'Open the door keypad' }]]);
+  m = mk(['v', 'w'], { tricks });
+  ok(!Mafia.trigger(m, 'v', { k: 'note', i: 2 }) && !Mafia.trigger(m, 'c', { k: 'note', i: 1 }), 'trigger: wrong action or a crew id does nothing');
+  ok(Mafia.trigger(m, 'v', { k: 'note', i: 1 }) && m.lo === 3 && m.lit === 'v', 'trigger: right action starts 3 s of darkness lit for the villain');
+  ok(!Mafia.trigger(m, 'v', { k: 'note', i: 1 }), 'trigger: not again at once');
+  Mafia.tick(m, 20);
+  ok(m.lo === 0 && m.lit === null, 'the lights come back after 3 s');
+  ok(Mafia.trigger(m, 'v', { k: 'note', i: 1 }), 'trigger: again after 20 s');
+  Mafia.tick(m, 20);
+  ok(!Mafia.trigger(m, 'v', { k: 'note', i: 1 }) && m.tricks.get('v').left === 0, 'trigger: only 2 uses');
+  m.locked.add('w');
+  ok(!Mafia.trigger(m, 'w', { k: 'pad' }), 'a locked villain cannot trigger');
+  // votes
+  const el6 = ['a', 'b', 'c', 'd', 'e', 'f'];
+  m = mk(['v']);
+  ok(Mafia.startVote(m, 'a', 'x', el6) === null && m.vote.need === 4 && m.vote.left === M.voteTime, 'vote: 6 eligible need 4');
+  ok(Mafia.startVote(m, 'b', 'y', el6) === 'busy', 'vote: one at a time');
+  ok(Mafia.cast(m, 'b', true, el6) === null && Mafia.cast(m, 'c', true, el6) === null && m.vote, 'vote: 3 yes is not enough');
+  ok(Mafia.cast(m, 'zz', true, el6) === null && m.vote.yes.size === 3, 'vote: outsiders are ignored');
+  ok(Mafia.cast(m, 'd', true, el6) === 'locked' && m.locked.has('x') && m.vote === null, 'vote: the 4th yes locks the target');
+  ok(Mafia.startVote(m, 'a', 'y', el6) === 'cool', 'vote: 30 s before the same player may start another');
+  ok(Mafia.startVote(m, 'b', 'x', el6) === 'locked' && Mafia.startVote(m, 'x', 'y', el6) === 'locked' && Mafia.startVote(m, 'b', 'b', el6) === 'self', 'vote: locked target or starter, or yourself, is refused');
+  Mafia.tick(m, 30);
+  ok(Mafia.startVote(m, 'a', 'y', el6) === null, 'vote: allowed again after 30 s');
+  m = mk(['v']);
+  const five5 = ['a', 'b', 'c', 'd', 'e'];
+  Mafia.startVote(m, 'a', 'x', five5);
+  ok(Mafia.cast(m, 'b', false, five5) === null && Mafia.cast(m, 'c', false, five5) === null && Mafia.cast(m, 'd', false, five5) === 'failed' && m.vote === null, 'vote: 3 no of 5 fails it');
+  m = mk(['v']);
+  Mafia.startVote(m, 'a', 'x', el6);
+  ok(Mafia.tick(m, 19) === null && Mafia.tick(m, 1) === 'failed' && m.vote === null, 'vote: runs out after 20 s');
+  m = mk(['v']);
+  Mafia.startVote(m, 'a', 'x', el6);
+  Mafia.cast(m, 'b', true, el6); Mafia.cast(m, 'c', true, el6);
+  ok(Mafia.cast(m, 'c', true, ['a', 'b', 'c', 'd', 'e']) === 'locked' && m.locked.has('x'), 'vote: a voter dropping out lowers the need (3 yes of 5 locks)');
+  // swap
+  m = mk(['v'], { facts: new Map([['a', { text: 'fa' }], ['b', { text: 'fb' }]]) });
+  m.notes.set('a', ['x', null, null]);
+  Mafia.swap(m, 'a', 'v');
+  ok(m.villains.has('a') && !m.villains.has('v') && m.facts.get('v').text === 'fa' && m.facts.get('a') === undefined && m.notes.get('v')[0] === 'x' && !m.notes.has('a'), 'swap: side, fact and notes follow the ids');
+  // outcome
+  m = mk(['v']);
+  const oc = Mafia.outcome(m, ['v', 'c'], 'alarm'), oc2 = Mafia.outcome(m, ['v', 'c'], 'win');
+  ok(oc.find(o => o.id === 'v').won && !oc.find(o => o.id === 'c').won && oc.find(o => o.id === 'c').side === 'crew', 'outcome: alarm, villains won');
+  ok(oc2.find(o => o.id === 'c').won && !oc2.find(o => o.id === 'v').won && Mafia.outcome(m, ['v', 'c'], 'left').length === 0, 'outcome: win for the crew, nothing when called off');
+  // personal points
+  const mkPts = () => {
+    const mm = mk(['v'], { tricks: new Map([['v', { trig: { k: 'pad' }, text: 't' }]]) });
+    mm.did.set('v', { found: 0, carried: 0, note: 0, code: 0, sabotage: 1, trick: 2 });
+    mm.did.set('c', { found: 1, carried: 1, note: 2, code: 1, sabotage: 0, trick: 0 });
+    return mm;
+  };
+  const seatsMap = new Map([['v', 'runner'], ['c', 'runner'], ['mp', 'map']]);
+  const pt = (mm, id, reason) => Mafia.points(mm, seatsMap, reason).find(r => r.id === id);
+  m = mkPts();
+  ok(pt(m, 'v', 'alarm').pts === 105 && pt(m, 'c', 'alarm').pts === 90, 'points on an alarm: villain 105, Runner 90 (' + pt(m, 'v', 'alarm').pts + ', ' + pt(m, 'c', 'alarm').pts + ')');
+  ok(pt(m, 'v', 'win').pts === 45 && pt(m, 'c', 'win').pts === 130 && pt(m, 'mp', 'win').pts === 40 && pt(m, 'mp', 'alarm').pts === 0, 'points on a win: villain 45, Runner 130, Mapper 40');
+  ok(pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden') && pt(m, 'v', 'alarm').parts.reduce((a, p) => a + p.pts, 0) === 105 && pt(m, 'c', 'alarm').side === 'crew', 'points come with the parts that earned them');
+  m = mkPts();
+  m.yesOn.push({ target: 'v', yes: ['mp', 'c'] }); m.locked.add('v');
+  ok(pt(m, 'mp', 'alarm').pts === 20 && pt(m, 'v', 'alarm').pts === 85 && !pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden'), 'catching a villain: +20 for each yes voter, the locked villain loses "hidden"');
+  m = mkPts();
+  m.yesOn.push({ target: 'c', yes: ['mp', 'v'] });
+  ok(pt(m, 'mp', 'alarm').pts === -10 && pt(m, 'v', 'alarm').pts === 105, 'locking an innocent: -10 for the crew voter, villain voters get nothing');
+  ok(Mafia.points(m, seatsMap, 'left').length === 0, 'points: none when the round is called off');
+  const sec = Mafia.secretFor(mkPts(), 'v');
+  ok(sec.side === 'villain' && sec.trick.left === M.loUses && Mafia.secretFor(mkPts(), 'c').trick === null && Mafia.secretFor(mkPts(), 'c').side === 'crew', 'secretFor: side and trick');
 }
 
 // ----- Part 3: the Snake Pit (snake.js, the tally in scoring.js) -----
