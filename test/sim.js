@@ -1015,6 +1015,41 @@ function standAtNote(n) {
   return null;
 }
 
+// a villain's trigger action, done by anybody
+async function doTrick(c, trig, cups, kp) {
+  const tp = async (x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  if (trig.k === 'cup') { const s = standAt(cupCenter(cups.find(x => x.id === trig.id))); await tp(s.x, s.y); }
+  else if (trig.k === 'note') { const s = standAtNote(R.notes[trig.i]); await tp(s.x, s.y); }
+  else if (trig.k === 'pad') await tp(kp.x, kp.y);
+  else { const b = R.boxes[trig.i]; await tp(b.x + b.w / 2, b.y + b.h / 2); return; }
+  c.send({ t: 'interact' }); await sleep(250);
+}
+
+// the blackout starts after the delay, not with the action (CCH_LO_DELAY=1)
+let delayChecked = false;
+async function mafiaDelay() {
+  console.log('\n--- mafia: lights-out delay ---');
+  const cs = await startMafia(6, 'D');
+  R = cs[0].start.room;
+  const dbg = cs[0].start.debug;
+  const vid = dbg.mafia.villains[0], v = cs.find(c => c.id === vid);
+  if (!v.start.role.isRunner) { cs.forEach(c => c.ws.close()); await sleep(200); return; }
+  delayChecked = true;
+  const trig = dbg.mafia.tricks[vid].trig, kp = standAtKeypad();
+  const cups = R.solids.filter(s => s.kind === 'cupboard');
+  const t0 = Date.now();
+  await doTrick(v, trig, cups, kp);
+  ok(cs[1].last.lo === 0 && !cs[0].evs.some(e => e.k === 'lo') && !cs[0].toasts.includes('💡 The lights went out!'), 'right after the action: no blackout yet');
+  await waitFor(() => cs[1].last.lo === 1, 3000);
+  const dt = Date.now() - t0;
+  ok(cs[1].last.lo === 1 && dt >= 900 && dt < 2500, 'the lights go out after the delay (' + dt + ' ms)');
+  ok(cs[0].evs.filter(e => e.k === 'lo').length === 1 && cs[0].toasts.includes('💡 The lights went out!'), 'the lo event and the toast come with it');
+  await waitFor(() => v.secret.lit === 1);
+  ok(v.secret.lit === 1 && cs.filter(c => c !== v).every(c => c.secret.lit === 0), 'the villain is lit during the blackout');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
 // Mafia: private notes, the crate and keypad limits, lights-out, taking the croissant
 let trickActed = false; // the lights-out checks need a villain Runner: mafiaActions is run again until one turns up
 async function mafiaActions() {
@@ -1077,30 +1112,33 @@ async function mafiaActions() {
   ok(!c2.toasts.some(t => /keypad ignores/.test(t)), 'and is not told off');
 
   // ----- lights-out -----
-  const act = async (c, trig) => {
-    if (trig.k === 'cup') { const s = standAt(cupCenter(cups.find(x => x.id === trig.id))); await tp(c, s.x, s.y); }
-    else if (trig.k === 'note') { const s = standAtNote(R.notes[trig.i]); await tp(c, s.x, s.y); }
-    else if (trig.k === 'pad') await tp(c, kp.x, kp.y);
-    else { const b = R.boxes[trig.i]; await tp(c, b.x + b.w / 2, b.y + b.h / 2); return; }
-    await press(c);
+  const act = (c, trig) => doTrick(c, trig, cups, kp);
+  // (away from the keypad and from every hiding box, so that leaving is a real leaving)
+  const aside = async c => {
+    for (let x = R.W - 2; x >= 1; x -= 0.5) for (let y = R.H - 2; y >= 1; y -= 0.5) {
+      if (isBlocked(x, y) || R.boxes.some(b => x > b.x - 0.5 && x < b.x + b.w + 0.5 && y > b.y - 0.5 && y < b.y + b.h + 0.5)) continue;
+      if (dd(x, y, R.keypad) > R.keypadRange + 3 && !R.notes.some(n => dd(x, y, n) <= R.noteRange + 1) && !R.solids.some(s => s.kind === 'cupboard' && dd(x, y, cupCenter(s)) <= R.interactRange)) return tp(c, x, y);
+    }
   };
-  const aside = async c => { const f = farFromKeypad(); await tp(c, f.x, f.y); };
   const los = () => cs[0].evs.filter(e => e.k === 'lo');
   if (vRunner) {
     trickActed = true;
     const trig = dbg.mafia.tricks[vid].trig;
     await sleep(3300);
-    if (trig.k !== 'cup') { await act(c3, trig); ok(los().length === 0, 'a crew Runner doing the villain\'s trigger action: no lights-out'); await aside(c3); }
+    await act(c3, trig); ok(los().length === 0, 'a crew Runner doing the villain\'s trigger action first: no lights-out'); await aside(c3);
     await act(v, trig);
     await waitFor(() => v.secret.lit === 1);
     ok(cs[1].last.lo === 1 && los().length === 1 && los()[0].i === undefined, 'the villain\'s trigger: state lo, one lo event without a runner index');
     ok(v.secret.lit === 1 && cs.filter(c => c !== v).every(c => c.secret.lit === 0), 'only the villain\'s own light stays on');
     ok(cs.every(c => c.toasts.includes('💡 The lights went out!')) && !c1.toasts.some(t => t.startsWith('💡') && t !== '💡 The lights went out!'), 'the toast names nobody');
     await aside(v); await act(v, trig); await sleep(200);
-    ok(los().length === 1, 'doing it again at once: no second lights-out');
+    ok(los().length === 1, 'doing it again at once: no second lights-out (the 4 s wait, not an open crate)');
     await sleep(3200);
     ok(cs[1].last.lo === 0 && v.secret.lit === 0, 'the lights come back');
-    if (trig.k === 'cup') { await aside(c3); await act(c3, trig); ok(los().length === 1, 'a crew Runner at the same crate: no lights-out'); }
+    await aside(v); await act(v, trig); await sleep(200);
+    ok(los().length === 2 && cs[1].last.lo === 1, 'the second use works after the wait (' + trig.k + '), even when someone else opened the crate first');
+    await aside(v); await sleep(3300); await act(v, trig); await sleep(200);
+    ok(los().length === 2, 'only 2 uses');
   }
 
   // ----- the croissant -----
@@ -1548,8 +1586,16 @@ function mafiaUnitTests() {
   const tricks = new Map([['v', { trig: { k: 'note', i: 1 }, text: 'Read note 2' }], ['w', { trig: { k: 'pad' }, text: 'Open the door keypad' }]]);
   m = mk(['v', 'w'], { tricks });
   ok(!Mafia.trigger(m, 'v', { k: 'note', i: 2 }) && !Mafia.trigger(m, 'c', { k: 'note', i: 1 }), 'trigger: wrong action or a crew id does nothing');
-  ok(Mafia.trigger(m, 'v', { k: 'note', i: 1 }) && m.lo === 3 && m.lit === 'v', 'trigger: right action starts 3 s of darkness lit for the villain');
+  ok(Mafia.trigger(m, 'v', { k: 'note', i: 1 }) && m.lo === 3 && m.lit === 'v' && m.loStart, 'trigger: right action starts 3 s of darkness lit for the villain');
   ok(!Mafia.trigger(m, 'v', { k: 'note', i: 1 }), 'trigger: not again at once');
+  {
+    const d = mk(['v'], { tricks: new Map([['v', { trig: { k: 'pad' }, text: 't' }]]) });
+    ok(Mafia.trigger(d, 'v', { k: 'pad' }, 1.5) && d.lo === 0 && d.loIn === 1.5 && !d.loStart && d.lit === null, 'trigger with a delay: nothing dark yet');
+    Mafia.tick(d, 1);
+    ok(d.lo === 0 && !d.loStart, 'delay: still light after 1 s');
+    Mafia.tick(d, 0.6);
+    ok(d.lo > 2.3 && d.lit === 'v' && d.loStart && d.loIn === 0, 'delay: dark (lit for the villain) once it has run out');
+  }
   Mafia.tick(m, 20);
   ok(m.lo === 0 && m.lit === null, 'the lights come back after 3 s');
   ok(Mafia.trigger(m, 'v', { k: 'note', i: 1 }), 'trigger: again after 20 s');
@@ -1799,9 +1845,13 @@ function snakeUnitTests() {
     await run(mafiaClassic, {});
     for (let i = 0; i < 8 && !trickChecked && (!onlyNames || onlyNames.includes('mafiaClassic')); i++) await run(mafiaClassic, {});
     if (!onlyNames || onlyNames.includes('mafiaClassic')) ok(trickChecked, 'the trick-leak check ran against a villain Runner');
-    await run(mafiaActions, { CCH_ROOM: 'kitchen:0', CCH_MAFIA_MINUTE: '3' });
-    for (let i = 0; i < 8 && !trickActed && (!onlyNames || onlyNames.includes('mafiaActions')); i++) await run(mafiaActions, { CCH_ROOM: 'kitchen:0', CCH_MAFIA_MINUTE: '3' });
+    const actEnv = { CCH_ROOM: 'kitchen:0', CCH_MAFIA_MINUTE: '3', CCH_LO_WAIT: '4' };
+    await run(mafiaActions, actEnv);
+    for (let i = 0; i < 8 && !trickActed && (!onlyNames || onlyNames.includes('mafiaActions')); i++) await run(mafiaActions, actEnv);
     if (!onlyNames || onlyNames.includes('mafiaActions')) ok(trickActed, 'the lights-out checks ran against a villain Runner');
+    await run(mafiaDelay, { CCH_ROOM: 'kitchen:0', CCH_LO_DELAY: '1' });
+    for (let i = 0; i < 8 && !delayChecked && (!onlyNames || onlyNames.includes('mafiaDelay')); i++) await run(mafiaDelay, { CCH_ROOM: 'kitchen:0', CCH_LO_DELAY: '1' });
+    if (!onlyNames || onlyNames.includes('mafiaDelay')) ok(delayChecked, 'the delay check ran against a villain Runner');
     await run(mafiaFallback, {});
     await run(mafiaReload, {});
     await run(mafiaOff, {});

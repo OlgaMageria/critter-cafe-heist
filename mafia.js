@@ -128,7 +128,7 @@ function create({ villains, facts, tricks, t0 }) {
   for (const [id, x] of tricks) t.set(id, { trig: x.trig, text: x.text, left: M.loUses, wait: 0 });
   return {
     villains: new Set(villains), facts, tricks: t, notes: new Map(), crate: new Map(), pad: new Map(),
-    lo: 0, lit: null, locked: new Set(), vote: null, voteCool: new Map(), t0: t0 || 0,
+    lo: 0, loIn: 0, loBy: null, loStart: false, lit: null, locked: new Set(), vote: null, voteCool: new Map(), t0: t0 || 0,
     did: new Map(), yesOn: []
   };
 }
@@ -145,12 +145,18 @@ function crateUsed(m, id, elapsed) { m.crate.set(id, minuteOf(m, elapsed)); }
 const padWait = (m, id) => m.pad.get(id) || 0;
 function padBad(m, id) { m.pad.set(id, BASE.mafia.padBlock); }
 
-// a villain doing their trick: true when the lights go out
-function trigger(m, id, action) {
+// the darkness begins: `lo` seconds, lit for the triggering villain. `loStart` tells the caller (it announces it, once).
+function startDark(m) {
+  m.loIn = 0; m.lo = BASE.mafia.loTime; m.lit = m.loBy; m.loStart = true;
+}
+
+// a villain doing their trick: true when it counts. The lights go out after `delay` seconds (0: at once),
+// so the blackout cannot be tied to the public message of the action itself.
+function trigger(m, id, action, delay = 0) {
   const t = m.tricks.get(id);
-  if (!t || m.locked.has(id) || t.left <= 0 || t.wait > 0 || !same(t.trig, action)) return false;
-  const M = BASE.mafia;
-  t.left--; t.wait = M.loWait; m.lo = M.loTime; m.lit = id;
+  if (!t || m.locked.has(id) || t.left <= 0 || t.wait > 0 || m.loIn > 0 || !same(t.trig, action)) return false;
+  t.left--; t.wait = BASE.mafia.loWait; m.loBy = id;
+  if (delay > 0) m.loIn = delay; else startDark(m);
   did(m, id, 'trick');
   return true;
 }
@@ -158,6 +164,7 @@ function trigger(m, id, action) {
 // 'failed' when a vote runs out of time
 function tick(m, dt) {
   m.lo = Math.max(0, m.lo - dt);
+  if (m.loIn > 0) { m.loIn -= dt; if (m.loIn <= 0) startDark(m); }
   if (m.lo === 0) m.lit = null;
   for (const t of m.tricks.values()) t.wait = Math.max(0, t.wait - dt);
   for (const map of [m.pad, m.voteCool]) {

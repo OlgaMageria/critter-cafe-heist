@@ -19,6 +19,7 @@ const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + 
 // unless they set CCH_INTRO=1.
 const INTRO = (require.main === module && !DEBUG) || process.env.CCH_INTRO === '1';
 if (DEBUG && process.env.CCH_MAFIA_MINUTE) require('./public/room.js').mafia.crateEvery = +process.env.CCH_MAFIA_MINUTE; // test mode: a short café minute
+if (DEBUG && process.env.CCH_LO_WAIT) require('./public/room.js').mafia.loWait = +process.env.CCH_LO_WAIT; // test mode: a short wait between two lights-outs
 let catSees = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode (tests can switch it with {t:'see'})
 
 const PORT = process.env.PORT || 3000;
@@ -728,8 +729,15 @@ function tell(rn, text) { const p = players.get(rn.id); if (p) send(p, { t: 'toa
 const isLocked = rn => !!(game.mafia && game.mafia.locked.has(rn.id));
 const clock = s => { s = Math.ceil(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 // a villain's action may switch the lights off for everyone (but their own light)
+// (after a random 1-2 s, so it cannot be linked to the named toast of the action itself; test mode: CCH_LO_DELAY, default 0)
 function mafiaTrigger(rn, action) {
-  if (!Mafia.trigger(game.mafia, rn.id, action)) return;
+  const delay = DEBUG ? +(process.env.CCH_LO_DELAY || 0) : 1 + Math.random();
+  if (Mafia.trigger(game.mafia, rn.id, action, delay)) announceDark();
+}
+function announceDark() {
+  const m = game.mafia;
+  if (!m.loStart) return;
+  m.loStart = false;
   ev('lo', 0, 0);
   toast('💡 The lights went out!');
 }
@@ -789,7 +797,11 @@ function doInteract(rn, ridx) {
     return;
   }
   const best = t.s;
-  if (game.op[best.id]) { toast('You already checked that one 👍'); return; }
+  if (game.op[best.id]) { // (a villain's trick crate can be used again: no minute, no alarm)
+    toast('You already checked that one 👍');
+    if (mf) mafiaTrigger(rn, { k: 'cup', id: best.id });
+    return;
+  }
   const elapsed = game.timeLimit - game.timeLeft;
   if (mf) { // one container per Runner per café minute
     const wait = Mafia.crateWait(mf, rn.id, elapsed);
@@ -860,10 +872,7 @@ function tryCode(rn, raw) {
   const p = players.get(rn.id);
   if (dist(rn.x, rn.y, R.keypad) > R.keypadRange) { toast('You are too far from the keypad.'); return; }
   const mf = game.mafia;
-  if (mf && (isLocked(rn) || Mafia.padWait(mf, rn.id) > 0)) {
-    if (!isLocked(rn)) tell(rn, `🔢 The keypad ignores you for ${Math.ceil(Mafia.padWait(mf, rn.id))} s.`);
-    return;
-  }
+  if (mf && Mafia.padWait(mf, rn.id) > 0) return tell(rn, `🔢 The keypad ignores you for ${Math.ceil(Mafia.padWait(mf, rn.id))} s.`);
   if (game.keyCool > 0) return;
   const code = String(raw || '').replace(/\D/g, '').slice(0, 3);
   if (code.length < 3) return;
@@ -1055,7 +1064,7 @@ function update(dt) {
   g.timeLeft -= dt;
   g.doorCool = Math.max(0, g.doorCool - dt);
   g.keyCool = Math.max(0, g.keyCool - dt);
-  if (g.mafia) Mafia.tick(g.mafia, dt); // (a vote that runs out: handled with the votes)
+  if (g.mafia) { Mafia.tick(g.mafia, dt); announceDark(); } // (a vote that runs out: handled with the votes)
 
   // Part 1 of Two rooms: the exit opens with the exit key; once both Runners are out, Part 2 starts
   if (g.part === 1) {
