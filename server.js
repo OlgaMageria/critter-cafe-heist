@@ -13,6 +13,7 @@ const { makeDoor } = require('./door.js');
 const RULES = require('./public/rules.js');
 const Score = require('./scoring.js');
 const Snake = require('./snake.js');
+const Mafia = require('./mafia.js');
 const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + code peek allowed
 // the "who is who" intro before every round. Tests skip it (test mode, or the server loaded as a module)
 // unless they set CCH_INTRO=1.
@@ -58,6 +59,8 @@ let cupboards = [];
 let lastRoom = null; // {key, index} of the previous round, so the same layout never comes twice in a row
 let lastTwo = null;  // the same for two-room layouts
 let mode = 'classic'; // picked by the host in the lobby: 'classic' or 'two' (Two rooms)
+let mafiaOn = false;  // the Mafia option, picked by the host in the lobby (works with either mode)
+let lastVillains = []; // ids of the villains of the last mafia round (the deal avoids them)
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const shuffle = a => {
   const b = a.slice();
@@ -95,7 +98,7 @@ function broadcastLobby() {
     waiting: phase !== 'lobby' && !!game && !inRound(p.id) // joined during a round: plays from the next one
   }));
   const h = hostId();
-  for (const p of players.values()) send(p, { t: 'lobby', phase, players: list, hostId: h, you: p.id, round: roundNo, max: R.maxPlayers, board, mode });
+  for (const p of players.values()) send(p, { t: 'lobby', phase, players: list, hostId: h, you: p.id, round: roundNo, max: R.maxPlayers, board, mode, mafia: mafiaOn });
 }
 
 // ---------- roles & clues ----------
@@ -275,17 +278,20 @@ function startGame() {
   roundNo++;
   if (mode === 'two' && order.length >= TWO_MIN) return startTwo(order);
   const tooFew = mode === 'two';
+  const mafiaRound = mafiaOn && order.length >= R.mafia.min;
   // a random room + layout for every round
   if (DEBUG && process.env.CCH_ROOM) { const [k, i] = process.env.CCH_ROOM.split(':'); R = Rooms.getRoom(k, +i); } // test mode: force a layout
   else R = Rooms.pickRoom(lastRoom);
   lastRoom = { key: R.id, index: R.layoutIndex };
-  R = Rooms.tuneRoom(R, runnerCount(order.length)); // a gentler cat when there are more Runners
+  // mafia: Mapper + Clue Keeper + everyone else a Runner, so the cat is tuned for that many Runners
+  R = Rooms.tuneRoom(R, mafiaRound ? order.length - 2 : runnerCount(order.length)); // a gentler cat when there are more Runners
   cupboards = R.solids.filter(s => s.kind === 'cupboard');
   let truth = null, clues = null;
   for (const c of shuffle(cupboards)) { clues = makeClues(R, c.id); if (clues) { truth = c.id; break; } }
   if (!clues) { truth = pick(cupboards).id; clues = ['It is NOT the ' + cupboards.find(c => c.id !== truth).name.toLowerCase() + ' ' + R.noun + '.']; }
   const door = makeDoor();
-  const { runnerIds, roles } = assign(order, rotation++, { clues, decoder: door.decoder });
+  const deal = mafiaRound ? dealMafia(order, { clues, door, truth }) : null;
+  const { runnerIds, roles } = deal || assign(order, rotation++, { clues, decoder: door.decoder });
   const guard = makeGuard(R.route, R.routeLoop, Rooms.spawnWaypoint(R).index, { x0: 1, x1: R.W - 2 });
   game = {
     mode: 'classic', parts: [{ t0: 0, room: R }],
@@ -295,15 +301,9 @@ function startGame() {
     unlocked: false,
     carrier: -1,               // index of the runner holding the croissant
     keyCool: 0,
-    team: order.map(p => ({
-      id: p.id, name: p.name, avatar: p.avatar,
-      isRunner: runnerIds.includes(p.id),
-      runnerIndex: runnerIds.indexOf(p.id),
-      types: (roles.get(p.id).advisors || []).map(a => a.type),
-      holds: (roles.get(p.id).advisors || []).map(holding) // what everyone holds, for the team board
-    })),
+    team: teamOf(order, runnerIds, roles), // (what everyone holds is shown on the team board)
     runners: runnerIds.map((id, i) => {
-      const st = R.starts[i % R.starts.length];
+      const st = deal ? deal.spots[i] : R.starts[i % R.starts.length];
       return { id, x: st.x, y: st.y, input: { dx: 0, dy: 0 }, hid: false, seen: false, watch: 0, out: false, lostAt: 0 };
     }),
     guards: [guard],
@@ -312,17 +312,42 @@ function startGame() {
     clues,
     frames: [], events: [], recT: 0, // for the end-of-round replay
     handed: new Set(),         // ids of Clue Keepers who left and whose clues went to someone else
-    timeLimit: R.timeLimit + R.extraRunnerTime * (runnerIds.length - 1),
+    timeLimit: deal ? R.timeLimit + Math.min(R.mafia.extraCap, R.mafia.extraRunnerTime * (runnerIds.length - 1)) : R.timeLimit + R.extraRunnerTime * (runnerIds.length - 1),
     op: {}, cro: false,
     doorCool: 0
   };
+  if (deal) { game.mafia = deal.m; game.cd = null; game.sec = new Map(); }
   game.timeLeft = game.timeLimit;
   game.intro = INTRO ? RULES.introTiming(game.team.length).total : 0;
   phase = 'playing';
   lastEnd = null;
   broadcastLobby();
-  for (const p of players.values()) if (p.connected) sendStart(p);
+  for (const p of players.values()) if (p.connected) { sendStart(p); if (game.mafia) sendSecret(p); }
   if (tooFew) toast(`🚪 Two rooms needs ${TWO_MIN} players, so this round is Classic.`);
+  if (mafiaOn && !deal) toast(`😈 Mafia needs ${R.mafia.min} players, so this round is without it.`);
+}
+
+// The mafia deal (Classic, and later Part 2 of Two rooms): seats, who is a villain, every Runner's fact and
+// the villains' tricks, and the start spots. Uses the current room R, its cupboards and the round's clues and door.
+function dealMafia(order, { clues, door, truth }) {
+  const seats = Mafia.dealSeats(order, rotation++, lastVillains);
+  lastVillains = seats.villains;
+  const { keeper, rest } = Mafia.splitDecoder(door.decoder, door.noteSyms);
+  const roles = Mafia.buildRoles(seats, { clues, keeper, labelIds: R.solids.filter(s => s.kind !== 'cupboard').map(s => s.id) });
+  const facts = Mafia.makeFacts(seats.runnerIds, { keeper, rest, cups: cupboards, truth, noun: R.noun });
+  // a hiding box is described by the nearest piece of furniture (anything but a container)
+  const others = R.solids.filter(s => s.kind !== 'cupboard');
+  const near = b => {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    const d = s => Math.hypot(cx - Math.max(s.x, Math.min(cx, s.x + s.w)), cy - Math.max(s.y, Math.min(cy, s.y + s.h)));
+    const best = others.reduce((a, s) => (!a || d(s) < d(a) ? s : a), null);
+    return best ? best.name : 'wall';
+  };
+  const boxes = R.boxes.map(b => ({ x: b.x, y: b.y, near: near(b) }));
+  const tricks = Mafia.makeTricks(seats.villains.filter(id => seats.runnerIds.includes(id)), { cups: cupboards, truth, notes: 3, boxes, noun: R.noun });
+  const m = Mafia.create({ villains: seats.villains, facts, tricks, t0: 0 });
+  const spots = Mafia.startSpots(R.starts, seats.runnerIds.length, (x, y) => !blocked(x, y, R.runner.half, -1));
+  return { runnerIds: seats.runnerIds, roles, m, spots };
 }
 
 const teamOf = (order, runnerIds, roles) => order.map(p => ({
@@ -435,8 +460,38 @@ function sendStart(p) {
     intro: r2(game.intro || 0) // seconds of the "who is who" intro still to go (0: the round is on)
   };
   if (game.part === 3) msg.need = R.snake.need;
+  if (game.mafia) msg.mafia = 1;
   if (DEBUG && game.part !== 3) msg.debug = game.part === 1 ? { keys: game.keys } : { code: game.code, truth: game.truth, decoder: game.door.decoder, noteSyms: game.door.noteSyms };
+  if (DEBUG && game.mafia) {
+    const m = game.mafia;
+    msg.debug.mafia = { villains: [...m.villains], facts: Object.fromEntries(m.facts), tricks: Object.fromEntries([...m.tricks].map(([id, t]) => [id, { trig: t.trig, text: t.text }])) };
+  }
   send(p, msg);
+}
+
+// What one player may know of the mafia round: their side, fact, trick and notes. Sent to them alone.
+// Times are rounded up to whole seconds, so a secret only changes (and is only resent) about once a second.
+function secretOf(id) {
+  const g = game, m = g.mafia, elapsed = g.timeLimit - g.timeLeft;
+  const s = Mafia.secretFor(m, id);
+  s.partners = s.partners.map(v => { const vp = players.get(v); return { id: v, name: vp ? vp.name : '?', avatar: vp ? vp.avatar : '🐭' }; });
+  s.crateIn = Math.ceil(Mafia.crateWait(m, id, elapsed));
+  s.padIn = Math.ceil(s.padIn);
+  if (s.trick) s.trick = Object.assign({}, s.trick, { wait: Math.ceil(s.trick.wait) });
+  return Object.assign({ t: 'secret' }, s);
+}
+function sendSecret(p) {
+  if (!game || !game.mafia) return;
+  const sec = secretOf(p.id);
+  game.sec.set(p.id, JSON.stringify(sec));
+  send(p, sec);
+}
+// every tick: whoever's secret changed gets the new one
+function sendChangedSecrets() {
+  for (const t of game.team) {
+    const p = players.get(t.id);
+    if (p && p.connected && game.sec.get(t.id) !== JSON.stringify(secretOf(t.id))) sendSecret(p);
+  }
 }
 
 function toast(text) { sendAll({ t: 'toast', text }); }
@@ -656,6 +711,7 @@ function doInteract(rn, ridx) {
   if (game.part === 1) return interactTwo(rn, ridx, t, who);
 
   if (t.k === 'note') {
+    if (game.mafia) return; // mafia notes are private to their reader: nothing is shown to the table
     const i = t.i;
     if (game.notes[i]) { toast(`📝 Note ${i + 1} is already read: ${game.notes[i]}`); return; }
     game.notes[i] = game.door.noteSyms[i];
@@ -918,6 +974,7 @@ function update(dt) {
   g.timeLeft -= dt;
   g.doorCool = Math.max(0, g.doorCool - dt);
   g.keyCool = Math.max(0, g.keyCool - dt);
+  if (g.mafia) Mafia.tick(g.mafia, dt); // (a vote that runs out: handled with the votes)
 
   // Part 1 of Two rooms: the exit opens with the exit key; once both Runners are out, Part 2 starts
   if (g.part === 1) {
@@ -963,7 +1020,7 @@ function update(dt) {
   const now = Date.now();
   const drops = g.runners.filter(rn => !rn.out && rn.lostAt).map(rn => R.dropSeconds - (now - rn.lostAt) / 1000);
   const gd = g.guards[0];
-  sendAll({
+  const state = {
     t: 's',
     rs: g.runners.map(rn => {
       const p = players.get(rn.id);
@@ -980,7 +1037,17 @@ function update(dt) {
     nt: g.notes, ul: g.unlocked ? 1 : 0,
     part: g.part, kd: g.kd, ke: g.ke, dop: g.dop ? 1 : 0,
     dl: drops.length ? Math.max(0, Math.ceil(Math.min(...drops))) : null
-  });
+  };
+  if (g.mafia) {
+    const m = g.mafia, v = m.vote;
+    // never a symbol, a side or a trick here: the notes each Runner has read are in their own secret
+    Object.assign(state, {
+      mf: 1, nt: [null, null, null], lo: m.lo > 0 ? 1 : 0, cd: g.cd, lk: [...m.locked],
+      vote: v ? { by: v.by, target: v.target, yes: v.yes.size, no: v.no.size, need: v.need, left: Math.ceil(v.left) } : null
+    });
+    sendChangedSecrets();
+  }
+  sendAll(state);
 }
 
 // The host hands a disconnected Runner's critter to another player. They swap roles:
@@ -993,6 +1060,7 @@ function swapRunner(idx, toId) {
   const np = players.get(toId);
   if (!np || !np.connected || game.runnerIds.includes(toId)) return false;
   const oldId = rn.id;
+  if (game.mafia) Mafia.swap(game.mafia, oldId, toId); // the fact, trick and side go with the critter
   const runnerRole = game.roles.get(oldId);
   const newRole = game.roles.get(toId) || { spectator: true, isRunner: false, runnerIndex: -1, advisors: [] };
   game.roles.set(toId, runnerRole);
@@ -1129,6 +1197,7 @@ wss.on('connection', ws => {
       broadcastLobby();
       if (game && (phase === 'playing' || phase === 'ended')) {
         sendStart(p);
+        if (phase === 'playing' && game.mafia && inRound(id)) sendSecret(p);
         if (phase === 'ended' && lastEnd) send(p, lastEnd);
       }
       return;
@@ -1139,6 +1208,9 @@ wss.on('connection', ws => {
       case 'start': if (isHost && phase === 'lobby') startGame(); break;
       case 'mode': // host: Classic or Two rooms, for the next round
         if (isHost && phase !== 'playing' && (m.mode === 'classic' || m.mode === 'two')) { mode = m.mode; broadcastLobby(); }
+        break;
+      case 'setMafia': // host: the Mafia option on or off, for the next round
+        if (isHost && phase !== 'playing') { mafiaOn = !!m.on; broadcastLobby(); }
         break;
       case 'again': if (isHost && phase === 'ended') startGame(); break;
       case 'lobby':

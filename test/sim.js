@@ -12,7 +12,7 @@ const { makeDoor, decode, SYMBOLS } = require('../door.js');
 let URL = '';
 
 function client(name) {
-  const c = { name, id: 'id-' + name, last: null, start: null, end: null, toasts: [], keypad: [], evs: [], reacts: [], roster: null, full: null, starts: 0 };
+  const c = { name, id: 'id-' + name, last: null, start: null, end: null, toasts: [], keypad: [], evs: [], reacts: [], roster: null, full: null, starts: 0, secret: null, all: [] };
   c.ws = new WebSocket(URL);
   c.ready = new Promise(res => c.ws.on('open', () => {
     c.ws.send(JSON.stringify({ t: 'join', id: c.id, name, avatar: '🐭' }));
@@ -20,6 +20,11 @@ function client(name) {
   }));
   c.ws.on('message', raw => {
     const m = JSON.parse(raw);
+    // c.all: everything the whole table gets to see (every message but the private `secret`; the test-mode debug
+    // block of the start message is not part of the game, so it is left out)
+    if (m.t === 'secret') c.secret = m;
+    else if (m.t === 'start') { const { debug, ...pub } = m; c.all.push(pub); }
+    else if (m.t !== 's') c.all.push(m);
     if (m.t === 'start') { c.start = m; c.starts++; c.end = null; } // a new round wipes the last round's result
     else if (m.t === 'ev') c.evs.push(m);
     else if (m.t === 'react') c.reacts.push(m);
@@ -841,6 +846,131 @@ async function twoRoomFallback() {
   await sleep(200);
 }
 
+// Mafia, Classic: the switch, the deal, the secrets (and that nothing else carries them)
+async function startMafia(n, label) {
+  const cs = [];
+  for (let i = 0; i < n; i++) { const c = client(label + i); cs.push(c); await c.joined(); }
+  cs[0].send({ t: 'setMafia', on: true });
+  await waitFor(() => cs.every(c => c.lobby && c.lobby.mafia === true));
+  cs[0].send({ t: 'start' });
+  await waitFor(() => cs.every(inGame) && cs.every(c => c.secret || !c.start.mafia));
+  return cs;
+}
+
+async function mafiaClassic() {
+  console.log('\n--- mafia: classic deal ---');
+  const cs = await startMafia(6, 'M');
+  ok(cs.every(c => c.lobby.mode === 'classic' && c.lobby.mafia === true), 'every lobby shows mafia: true');
+  ok(cs.every(c => c.start.mafia === 1), 'the start message has mafia: 1');
+  const roles = c => (c.start.role.advisors || []).map(a => a.type);
+  const mapper = cs.filter(c => roles(c).includes('map')), keeper = cs.filter(c => roles(c).includes('clue'));
+  const runners = cs.filter(c => c.start.role.isRunner);
+  ok(mapper.length === 1 && keeper.length === 1 && runners.length === 4, '1 Mapper, 1 Clue Keeper, 4 Runners');
+  ok(runners.every(c => !roles(c).length) && new Set(runners.map(c => c.idx())).size === 4, 'Runners hold no specialist info, indexes 0-3');
+  const dbg = cs[0].start.debug.mafia;
+  ok(dbg.villains.length === 1, 'exactly 1 villain with 6 players');
+  const vid = dbg.villains[0];
+  ok(cs.every(c => c.secret && c.secret.side === (c.id === vid ? 'villain' : 'crew')), 'everyone got a secret with their own side');
+  const v = cs.find(c => c.id === vid), vRunner = v.start.role.isRunner;
+  ok(vRunner ? !!(v.secret.trick && v.secret.trick.text && v.secret.trick.left === 2) : v.secret.trick === null, 'the villain has a trick when they are a Runner: ' + (v.secret.trick && v.secret.trick.text));
+  ok(cs.filter(c => c !== v).every(c => c.secret.trick === null && c.secret.partners.length === 0), 'crew have no trick and no partners');
+  ok(v.secret.partners.length === 0, 'a lone villain has no partners');
+  ok(runners.every(c => c.secret.fact && c.secret.fact.text === dbg.facts[c.id].text), 'every Runner knows their own fact from the deal');
+  ok(cs.filter(c => !c.start.role.isRunner).every(c => c.secret.fact === null), 'Mapper and Clue Keeper hold no fact');
+  ok(cs.every(c => c.start.timeLimit === 300 + 120), 'timeLimit is 300 + 120 with 4 Runners');
+  const k = keeper[0].start.role.advisors[0];
+  ok(k.statements.length >= 1 && k.decoder.length === 3, 'the Clue Keeper holds the clues and half of the decoder');
+  ok(dbg.facts && runners.every(c => dbg.facts[c.id]), 'debug lists a fact per Runner');
+  await sleep(300);
+  const pos = runners.map(c => c.last.rs[c.idx()]);
+  ok(new Set(pos.map(p => p.x + ',' + p.y)).size === 4, 'the 4 Runners start on 4 distinct spots');
+  const st = cs[0].last;
+  ok(st.mf === 1 && JSON.stringify(st.nt) === '[null,null,null]' && st.lo === 0 && st.cd === null && Array.isArray(st.lk) && st.lk.length === 0 && st.vote === null, 'state has the mafia fields: ' + JSON.stringify({ mf: st.mf, nt: st.nt, lo: st.lo, cd: st.cd, lk: st.lk, vote: st.vote }));
+
+  console.log('\n--- mafia: no leaks ---');
+  // the whole table sees: lobby, start, toasts, events, roster, state. Notes are read here to make something happen.
+  const crew = runners.find(c => c.id !== vid);
+  const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  R = cs[0].start.room;
+  const n0 = R.notes[0];
+  const spot = standAtNote(n0);
+  ok(!!spot, 'a spot next to note 1 exists');
+  await tp(crew, spot.x, spot.y); crew.send({ t: 'interact' }); await sleep(300);
+  const allOf = c => JSON.stringify(c.all) + JSON.stringify(c.last);
+  const text = allOf(crew);
+  ok(!/"side":"(crew|villain)"/.test(text) && !/"villains?":\s*(\[\s*)?"id-/.test(text), 'a crew player is never told a villain id or a side');
+  ok(!/"(villain|crew)"/.test(JSON.stringify(crew.start.role)), 'the start message role does not carry the side');
+  ok(!new RegExp(dbg.villains.map(x => '"villains?"[^}]{0,40}' + x).join('|')).test(text), 'no villain id sits next to "villain"');
+  const tricks = Object.values(dbg.tricks).map(t => t.text);
+  ok(tricks.length >= 0 && tricks.every(t => !text.includes(t)), 'no trick text is broadcast');
+  const others = runners.filter(c => c !== crew).map(c => dbg.facts[c.id].text).filter(t => t !== dbg.facts[crew.id].text);
+  ok(others.every(t => !text.includes(t)), 'no other Runner\'s fact is broadcast');
+  ok(!cs.some(c => c.toasts.some(t => /villain|😈/.test(t))), 'no toast names a villain');
+  ok(crew.last.nt.every(x => x === null), 'state notes never carry a symbol');
+  const live = JSON.stringify([crew.toasts, crew.evs, crew.last.nt]); // (the decoder symbols on the team board are public)
+  ok(!cs[0].start.debug.noteSyms.some(sym => live.includes(sym)), 'no note symbol in toasts, events or state after a note was used');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+// a free spot next to a sticky note, where that note is what Space / E reaches
+function standAtNote(n) {
+  for (let dx = -1; dx <= 1; dx += 0.1) for (let dy = -1; dy <= 1; dy += 0.1) {
+    const x = n.x + dx, y = n.y + dy;
+    if (isBlocked(x, y) || inExit(x, y) || Math.hypot(dx, dy) > 0.8) continue;
+    const t = require('../public/rules.js').interactTarget(R, x, y);
+    if (t && t.k === 'note' && t.i === R.notes.indexOf(n)) return { x, y };
+  }
+  return null;
+}
+
+async function mafiaFallback() {
+  console.log('\n--- mafia: under 5 players ---');
+  const cs = await startMafia(4, 'F');
+  ok(cs.every(c => !c.start.mafia && !c.secret), 'with 4 players the round is without Mafia');
+  ok(cs.every(c => c.toasts.some(t => t === '😈 Mafia needs 5 players, so this round is without it.')), 'and everyone is told why');
+  ok(cs[0].last.mf === undefined && cs[0].last.nt.length === 3, 'the state is the plain one');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+async function mafiaReload() {
+  console.log('\n--- mafia: reload keeps secrets ---');
+  const cs = await startMafia(6, 'R');
+  const run = cs.find(c => c.start.role.isRunner);
+  const before = JSON.stringify(run.secret), starts = run.starts;
+  run.ws.close(); await run.closed;
+  await sleep(200);
+  const back = client('R' + cs.indexOf(run)); // same id, new socket
+  cs[cs.indexOf(run)] = back;
+  await waitFor(() => back.start && back.secret);
+  ok(back.start.mafia === 1 && back.start.role.runnerIndex === run.start.role.runnerIndex, 'the start message comes again with the same seat');
+  ok(JSON.stringify(back.secret) === before, 'and the same secret: side, fact and trick');
+  ok(starts >= 1, 'the first socket had its round');
+  const spectator = client('late'); await spectator.joined(); await sleep(300);
+  ok(!spectator.secret, 'a player who joins during the round gets no secret');
+  cs.forEach(c => c.ws.close()); spectator.ws.close();
+  await sleep(200);
+}
+
+async function mafiaOff() {
+  console.log('\n--- mafia off: classic as before ---');
+  const cs = [];
+  for (let i = 0; i < 6; i++) { const c = client('O' + i); cs.push(c); await c.joined(); }
+  cs[0].send({ t: 'start' });
+  await waitFor(() => cs.every(inGame));
+  ok(cs.every(c => !c.start.mafia && !c.secret && c.lobby.mafia === false), 'no mafia in the start, no secret, lobby says false');
+  ok(cs[0].last.mf === undefined && cs[0].last.lk === undefined && cs[0].last.vote === undefined, 'no mafia fields in the state');
+  R = cs[0].start.room;
+  const crew = cs.find(c => c.start.role.isRunner);
+  const spot = standAtNote(R.notes[0]);
+  await new Promise(r => { crew.send({ t: 'tp', x: spot.x, y: spot.y }); setTimeout(r, 150); });
+  crew.send({ t: 'interact' });
+  await waitFor(() => cs[1].last.nt[0]);
+  ok(SYMBOLS.includes(cs[1].last.nt[0]), 'a note read still broadcasts its symbol to everyone');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
 function unitTests() {
   console.log('\n--- rooms ---');
   const { makeClues, solveClues } = require('../clues.js');
@@ -1473,6 +1603,10 @@ function snakeUnitTests() {
     await run(() => clueLeaves(6), {});
     await run(catFlow, { CCH_CAT: '1', CCH_ROOM: 'kitchen:0' });
     await run(twoRoomFallback, {});
+    await run(mafiaClassic, {});
+    await run(mafiaFallback, {});
+    await run(mafiaReload, {});
+    await run(mafiaOff, {});
     await run(twoRoomRules, {});
     await run(twoRoomFlow, { CCH_SNAKE_TIME: '8' });
     await run(snakeStart, {});
