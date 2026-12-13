@@ -1262,12 +1262,25 @@ function mafiaUnitTests() {
   ok(pt(m, 'v', 'win').pts === 45 && pt(m, 'c', 'win').pts === 130 && pt(m, 'mp', 'win').pts === 40 && pt(m, 'mp', 'alarm').pts === 0, 'points on a win: villain 45, Runner 130, Mapper 40');
   ok(pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden') && pt(m, 'v', 'alarm').parts.reduce((a, p) => a + p.pts, 0) === 105 && pt(m, 'c', 'alarm').side === 'crew', 'points come with the parts that earned them');
   m = mkPts();
-  m.yesOn.push({ target: 'v', yes: ['mp', 'c'] }); m.locked.add('v');
+  m.yesOn.push({ target: 'v', yes: ['mp', 'c'], villain: true }); m.locked.add('v');
   ok(pt(m, 'mp', 'alarm').pts === 20 && pt(m, 'v', 'alarm').pts === 85 && !pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden'), 'catching a villain: +20 for each yes voter, the locked villain loses "hidden"');
   m = mkPts();
-  m.yesOn.push({ target: 'c', yes: ['mp', 'v'] });
+  m.yesOn.push({ target: 'c', yes: ['mp', 'v'], villain: false });
   ok(pt(m, 'mp', 'alarm').pts === -10 && pt(m, 'v', 'alarm').pts === 105, 'locking an innocent: -10 for the crew voter, villain voters get nothing');
   ok(Mafia.points(m, seatsMap, 'left').length === 0, 'points: none when the round is called off');
+  // lock votes remember the target's side; trigger counts the deed
+  m = mk(['v'], { tricks: new Map([['v', { trig: { k: 'pad' }, text: 't' }]]) });
+  Mafia.trigger(m, 'v', { k: 'pad' });
+  ok(m.did.get('v').trick === 1, 'trigger counts one trick deed');
+  const el5 = ['a', 'b', 'c', 'd', 'e'];
+  Mafia.startVote(m, 'a', 'v', el5); Mafia.cast(m, 'b', true, el5);
+  ok(Mafia.cast(m, 'c', true, el5) === 'locked' && m.yesOn.length === 1 && m.yesOn[0].target === 'v' && m.yesOn[0].yes.length === 3 && m.yesOn[0].villain === true, 'a successful cast fills yesOn with the voters and the side');
+  Mafia.swap(m, 'v', 'e');
+  const sp = Mafia.points(m, new Map([['a', 'map'], ['b', 'clue'], ['v', 'runner'], ['e', 'runner']]), 'alarm');
+  ok(sp.find(r => r.id === 'a').pts === 20 && sp.find(r => r.id === 'b').pts === 20, 'a swap after the lock does not turn the catch into a bad vote');
+  m.notes.set('a', [1, null, null]);
+  Mafia.secretFor(m, 'a').notes[1] = 9;
+  ok(m.notes.get('a')[1] === null, 'secretFor hands out a copy of the notes');
   const sec = Mafia.secretFor(mkPts(), 'v');
   ok(sec.side === 'villain' && sec.trick.left === M.loUses && Mafia.secretFor(mkPts(), 'c').trick === null && Mafia.secretFor(mkPts(), 'c').side === 'crew', 'secretFor: side and trick');
 }

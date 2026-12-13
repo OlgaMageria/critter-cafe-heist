@@ -194,7 +194,7 @@ function cast(m, voter, yes, eligible) {
   const ys = [...v.yes].filter(id => eligible.includes(id)), ns = [...v.no].filter(id => eligible.includes(id));
   if (ys.length >= v.need) {
     m.locked.add(v.target);
-    m.yesOn.push({ target: v.target, yes: ys });
+    m.yesOn.push({ target: v.target, yes: ys, villain: m.villains.has(v.target) });
     m.vote = null;
     return 'locked';
   }
@@ -250,8 +250,8 @@ function points(m, seats, reason) {
         add('📝 Read notes', (d.note || 0) * P.note);
         add('🔢 Cracked the code', (d.code || 0) * P.code);
       }
-      const caught = m.yesOn.filter(l => l.yes.includes(id) && m.villains.has(l.target)).length;
-      const bad = m.yesOn.filter(l => l.yes.includes(id) && !m.villains.has(l.target)).length;
+      const caught = m.yesOn.filter(l => l.yes.includes(id) && l.villain).length;
+      const bad = m.yesOn.filter(l => l.yes.includes(id) && !l.villain).length;
       add('🔒 Caught a villain', caught * P.catchVote);
       add('🙈 Locked up an innocent', bad * P.badVote);
     } else {
@@ -273,7 +273,7 @@ function secretFor(m, id) {
     partners: side === 'villain' ? [...m.villains].filter(v => v !== id) : [],
     fact: m.facts.get(id) || null,
     trick: side === 'villain' && t ? { text: t.text, left: t.left, wait: t.wait } : null,
-    notes: m.notes.get(id) || [null, null, null],
+    notes: (m.notes.get(id) || [null, null, null]).slice(),
     lit: m.lit === id && m.lo > 0 ? 1 : 0,
     crateIn: 0,
     padIn: padWait(m, id),
