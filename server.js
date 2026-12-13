@@ -808,7 +808,7 @@ function startLockVote(p, target) {
 }
 function castBallot(p, yes) {
   const m = game.mafia, v = m.vote;
-  if (!v || !inRound(p.id)) return;
+  if (!v || !inRound(p.id) || p.id === v.by) return; // the starter always counts as yes
   settleVote(Mafia.cast(m, p.id, !!yes, eligibleFor(v.target)), v.target);
 }
 function takeCroissant(rn, ridx, t) {
@@ -1198,10 +1198,11 @@ function update(dt) {
   };
   if (g.mafia) {
     const m = g.mafia, v = m.vote;
+    const live = v ? eligibleFor(v.target) : [], liveCount = set => [...set].filter(id => live.includes(id)).length; // only ballots of players who can still vote
     // never a symbol, a side or a trick here: the notes each Runner has read are in their own secret
     Object.assign(state, {
       mf: 1, nt: [null, null, null], lo: m.lo > 0 ? 1 : 0, cd: g.cd, lk: [...m.locked],
-      vote: v ? { by: v.by, target: v.target, yes: v.yes.size, no: v.no.size, need: v.need, left: Math.ceil(v.left) } : null
+      vote: v ? { by: v.by, target: v.target, yes: liveCount(v.yes), no: liveCount(v.no), need: v.need, left: Math.ceil(v.left) } : null
     });
     sendChangedSecrets();
   }

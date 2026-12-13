@@ -1161,6 +1161,7 @@ async function mafiaActions() {
 // ----- Mafia: the lock-up vote, the villain reveal and the tally -----
 const freeNear = (x, y) => { for (const [ox, oy] of [[0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]]) if (!isBlocked(x + ox, y + oy)) return { x: x + ox, y: y + oy }; return null; };
 const voteOn = c => c.last.vote;
+let voteChecked = false; // the locked-villain checks need a villain Runner: mafiaVote is run again until one turns up
 async function mafiaVote() {
   console.log('\n--- mafia: lock-up vote ---');
   const cs = await startMafia(6, 'V');
@@ -1188,11 +1189,14 @@ async function mafiaVote() {
   ok(c3.toasts.includes('A vote is already running.') && voteOn(cs[0]).target === vid, 'one vote at a time (private toast)');
   v.send({ t: 'ballot', yes: true }); await sleep(200);
   ok(voteOn(cs[0]).yes === 1, 'the accused cannot vote');
+  c2.send({ t: 'ballot', yes: false }); await sleep(200);
+  ok(voteOn(cs[0]).yes === 1 && voteOn(cs[0]).no === 0, 'the starter cannot change their yes');
   c3.send({ t: 'ballot', yes: true }); c1.send({ t: 'ballot', yes: true });
   await waitFor(() => cs[0].last.lk.includes(vid));
   ok(cs[0].last.lk.length === 1 && cs[0].last.lk[0] === vid && voteOn(cs[0]) === null, 'the villain is locked, the vote is over');
   ok(everyToast('🔒 ' + v.name + ' is locked up!'), 'everyone gets the toast');
   if (vRunner) {
+    voteChecked = true;
     await sleep(100);
     const p0 = { ...v.me() };
     v.send({ t: 'input', dx: 1, dy: 0 }); await sleep(500); v.send({ t: 'input', dx: 0, dy: 0 }); await sleep(100);
@@ -2029,6 +2033,8 @@ function snakeUnitTests() {
     for (let i = 0; i < 8 && !delayChecked && (!onlyNames || onlyNames.includes('mafiaDelay')); i++) await run(mafiaDelay, { CCH_ROOM: 'kitchen:0', CCH_LO_DELAY: '1' });
     if (!onlyNames || onlyNames.includes('mafiaDelay')) ok(delayChecked, 'the delay check ran against a villain Runner');
     await run(mafiaVote, {});
+    for (let i = 0; i < 8 && !voteChecked && (!onlyNames || onlyNames.includes('mafiaVote')); i++) await run(mafiaVote, {});
+    if (!onlyNames || onlyNames.includes('mafiaVote')) ok(voteChecked, 'the locked-villain checks ran against a villain Runner');
     await run(mafiaVoteDrop, { CCH_MAFIA_VOTE: '2' });
     await run(mafiaEnd, { CCH_MAFIA_MINUTE: '0.1', CCH_DROP_SECONDS: '2' });
     await run(mafiaFallback, {});
