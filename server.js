@@ -18,6 +18,7 @@ const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + 
 // the "who is who" intro before every round. Tests skip it (test mode, or the server loaded as a module)
 // unless they set CCH_INTRO=1.
 const INTRO = (require.main === module && !DEBUG) || process.env.CCH_INTRO === '1';
+if (DEBUG && process.env.CCH_MAFIA_MINUTE) require('./public/room.js').mafia.crateEvery = +process.env.CCH_MAFIA_MINUTE; // test mode: a short café minute
 let catSees = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode (tests can switch it with {t:'see'})
 
 const PORT = process.env.PORT || 3000;
@@ -722,18 +723,55 @@ function checkSnakeDrops(now) {
 
 const dist = (x, y, p) => Math.hypot(x - p.x, y - p.y);
 
+// ----- the mafia café: private toasts, locked Runners, lights-out and the croissant changing hands -----
+function tell(rn, text) { const p = players.get(rn.id); if (p) send(p, { t: 'toast', text }); }
+const isLocked = rn => !!(game.mafia && game.mafia.locked.has(rn.id));
+const clock = s => { s = Math.ceil(s); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+// a villain's action may switch the lights off for everyone (but their own light)
+function mafiaTrigger(rn, action) {
+  if (!Mafia.trigger(game.mafia, rn.id, action)) return;
+  ev('lo', 0, 0);
+  toast('💡 The lights went out!');
+}
+// the croissant: next to its carrier, or lying where a locked carrier dropped it
+function croissantReach(rn, ridx) {
+  const g = game;
+  return RULES.croissantTargets({
+    mf: 1, car: g.carrier, cd: g.cd,
+    rs: g.runners.map(r => ({ x: r.x, y: r.y, o: r.out ? 1 : 0 })),
+    lockedIdx: g.runners.map((r, i) => (g.mafia.locked.has(r.id) ? i : -1)).filter(i => i >= 0)
+  }, ridx, rn.x, rn.y, R.mafia.takeRange);
+}
+function takeCroissant(rn, ridx, t) {
+  const g = game;
+  if (t.k === 'take') toast(`🥐 ${runnerName(rn)} took the croissant from ${runnerName(g.runners[g.carrier])}`);
+  else g.cd = null;
+  g.carrier = ridx;
+}
+
 function doInteract(rn, ridx) {
-  if (rn.out) return;
+  if (rn.out || isLocked(rn)) return;
   const many = game.runners.length > 1;
   const who = many ? runnerName(rn) + ': ' : '';
+  const mf = game.mafia;
   // everything within reach: sticky notes, the door keypad, containers. The closest one wins.
-  const t = RULES.interactTarget(R, rn.x, rn.y);
+  const t = RULES.interactTarget(R, rn.x, rn.y, mf ? croissantReach(rn, ridx) : null);
   if (!t) return;
   if (game.part === 1) return interactTwo(rn, ridx, t, who);
+  if (t.k === 'take' || t.k === 'pick') return takeCroissant(rn, ridx, t);
 
   if (t.k === 'note') {
-    if (game.mafia) return; // mafia notes are private to their reader: nothing is shown to the table
     const i = t.i;
+    if (mf) { // mafia notes are private to their reader: only the name and the number go to the table
+      let mine = mf.notes.get(rn.id);
+      if (!mine) { mine = [null, null, null]; mf.notes.set(rn.id, mine); }
+      if (!mine[i]) Mafia.did(mf, rn.id, 'note');
+      mine[i] = game.door.noteSyms[i];
+      game.notes[i] = game.door.noteSyms[i]; // (for the score and the end screen; never broadcast in a mafia round)
+      ev('note', R.notes[i].x, R.notes[i].y, { i: ridx, n: i });
+      toast(`📝 ${runnerName(rn)} read note ${i + 1}`);
+      return mafiaTrigger(rn, { k: 'note', i });
+    }
     if (game.notes[i]) { toast(`📝 Note ${i + 1} is already read: ${game.notes[i]}`); return; }
     game.notes[i] = game.door.noteSyms[i];
     ev('note', R.notes[i].x, R.notes[i].y, { i: ridx, n: i });
@@ -742,21 +780,34 @@ function doInteract(rn, ridx) {
   }
   if (t.k === 'pad') {
     if (game.unlocked) toast('🔓 The door lock is already open.');
+    else if (mf && Mafia.padWait(mf, rn.id) > 0) tell(rn, `🔢 The keypad ignores you for ${Math.ceil(Mafia.padWait(mf, rn.id))} s.`);
     else {
       const p = players.get(rn.id);
       if (p) send(p, { t: 'keypad' });
+      if (mf) mafiaTrigger(rn, { k: 'pad' });
     }
     return;
   }
   const best = t.s;
   if (game.op[best.id]) { toast('You already checked that one 👍'); return; }
+  const elapsed = game.timeLimit - game.timeLeft;
+  if (mf) { // one container per Runner per café minute
+    const wait = Mafia.crateWait(mf, rn.id, elapsed);
+    if (wait > 0) return tell(rn, `🐾 You can open another one in ${clock(wait)}`);
+    Mafia.crateUsed(mf, rn.id, elapsed);
+  }
   if (best.id === game.truth) {
+    if (mf) Mafia.did(mf, rn.id, 'found');
     game.op[best.id] = 'croissant';
     game.cro = true;
     game.carrier = ridx;
     ev('found', best.x + 0.5, best.y + 0.5, { i: ridx, id: best.id });
     toast(`🥐 ${who}Got the golden croissant! Sneak to the EXIT door!`);
-  } else wrongContainer(rn, ridx, best, who);
+  } else {
+    if (mf && mf.villains.has(rn.id)) Mafia.did(mf, rn.id, 'sabotage');
+    wrongContainer(rn, ridx, best, who);
+  }
+  if (mf) mafiaTrigger(rn, { k: 'cup', id: best.id });
 }
 
 // an empty container: noise, alarm, and the cat of that room comes to look
@@ -808,10 +859,16 @@ function tryCode(rn, raw) {
   if (rn.out || game.unlocked || game.part === 1) return;
   const p = players.get(rn.id);
   if (dist(rn.x, rn.y, R.keypad) > R.keypadRange) { toast('You are too far from the keypad.'); return; }
+  const mf = game.mafia;
+  if (mf && (isLocked(rn) || Mafia.padWait(mf, rn.id) > 0)) {
+    if (!isLocked(rn)) tell(rn, `🔢 The keypad ignores you for ${Math.ceil(Mafia.padWait(mf, rn.id))} s.`);
+    return;
+  }
   if (game.keyCool > 0) return;
   const code = String(raw || '').replace(/\D/g, '').slice(0, 3);
   if (code.length < 3) return;
   if (code === game.code) {
+    if (mf) Mafia.did(mf, rn.id, 'code');
     game.unlocked = true;
     ev('unlock', R.keypad.x, R.keypad.y, { i: game.runners.indexOf(rn) });
     toast('🔓 Click! The door lock opens.' + (game.cro ? ' Now get out!' : ' Now find the golden croissant!'));
@@ -822,6 +879,7 @@ function tryCode(rn, raw) {
     const gk = guardAt(rn.x);
     gk.alert = Math.max(gk.alert, R.alertSeconds / 2);
     game.stats.badCodes++;
+    if (mf) { Mafia.padBad(mf, rn.id); if (mf.villains.has(rn.id)) Mafia.did(mf, rn.id, 'sabotage'); }
     ev('badcode', R.keypad.x, R.keypad.y, { i: game.runners.indexOf(rn) });
     noise(rn.x, rn.y);
     toast(`🔢 Wrong code! The keypad buzzes loudly: +${R.badCodePenalty} alarm.`);
@@ -947,7 +1005,7 @@ function update(dt) {
   if (g.part === 3) return updateSnake(dt);
   // runner movement
   for (const rn of g.runners) {
-    if (rn.out) continue;
+    if (rn.out || isLocked(rn)) continue;
     const { dx, dy } = rn.input;
     if (dx || dy) {
       const len = Math.hypot(dx, dy);
@@ -963,7 +1021,9 @@ function update(dt) {
   for (const rn of g.runners) {
     if (!rn.watchBy) rn.watchBy = new Map();
     if (rn.out) { rn.hid = false; rn.watchBy.clear(); continue; }
+    const was = rn.hid;
     rn.hid = R.boxes.some(b => inRect(rn.x, rn.y, b));
+    if (rn.hid && !was && g.mafia) mafiaTrigger(rn, { k: 'box', i: R.boxes.findIndex(b => inRect(rn.x, rn.y, b)) });
   }
   // every cat moves and looks around
   let watched = false;
@@ -1253,7 +1313,7 @@ wss.on('connection', ws => {
       case 'input':
         if (phase === 'playing' && game) {
           const rn = runnerOf(me.id);
-          if (rn && !rn.out) {
+          if (rn && !rn.out && !isLocked(rn)) {
             const c = v => (v > 0 ? 1 : v < 0 ? -1 : 0);
             rn.input = { dx: c(+m.dx), dy: c(+m.dy) };
           }
@@ -1262,13 +1322,13 @@ wss.on('connection', ws => {
       case 'interact':
         if (phase === 'playing' && game && !(game.intro > 0) && game.part !== 3) {
           const rn = runnerOf(me.id);
-          if (rn) doInteract(rn, game.runners.indexOf(rn));
+          if (rn && !isLocked(rn)) doInteract(rn, game.runners.indexOf(rn));
         }
         break;
       case 'code':
         if (phase === 'playing' && game && !(game.intro > 0) && game.part !== 3) {
           const rn = runnerOf(me.id);
-          if (rn) tryCode(rn, m.code);
+          if (rn && !isLocked(rn)) tryCode(rn, m.code);
         }
         break;
       case 'part3': // test mode only: the host skips to Part 3 of a running Two-rooms round

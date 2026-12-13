@@ -12,7 +12,7 @@ const { makeDoor, decode, SYMBOLS } = require('../door.js');
 let URL = '';
 
 function client(name) {
-  const c = { name, id: 'id-' + name, last: null, start: null, end: null, toasts: [], keypad: [], evs: [], reacts: [], roster: null, full: null, starts: 0, secret: null, all: [] };
+  const c = { name, id: 'id-' + name, last: null, start: null, end: null, toasts: [], keypad: [], evs: [], reacts: [], roster: null, full: null, starts: 0, secret: null, all: [], states: [] };
   c.ws = new WebSocket(URL);
   c.ready = new Promise(res => c.ws.on('open', () => {
     c.ws.send(JSON.stringify({ t: 'join', id: c.id, name, avatar: '🐭' }));
@@ -32,7 +32,7 @@ function client(name) {
     else if (m.t === 'full') c.full = m;
     else if (m.t === 'end') c.end = m;
     else if (m.t === 'toast') c.toasts.push(m.text);
-    else if (m.t === 's') c.last = m;
+    else if (m.t === 's') { c.last = m; c.states.push(raw.toString()); }
     else if (m.t === 'keypad') c.keypad.push(m);
     else if (m.t === 'lobby') c.lobby = m;
   });
@@ -996,6 +996,11 @@ async function mafiaClassic() {
   ok(crew.last.nt.every(x => x === null), 'state notes never carry a symbol');
   const live = JSON.stringify([crew.toasts, crew.evs, crew.last.nt]); // (the decoder symbols on the team board are public)
   ok(!cs[0].start.debug.noteSyms.some(sym => live.includes(sym)), 'no note symbol in toasts, events or state after a note was used');
+  // every state message a crew client got, not only the last one: no note symbol, no trick text
+  const crewStates = cs.filter(c => c.id !== vid).map(c => c.states.join('\n')).join('\n');
+  ok(cs[0].states.length > 5, 'states were recorded (' + cs[0].states.length + ')');
+  ok(!cs[0].start.debug.noteSyms.some(sym => crewStates.includes(sym)), 'no note symbol in any state a crew client got');
+  ok(tricks.every(t => !crewStates.includes(t)), 'no trick text in any state a crew client got');
   cs.forEach(c => c.ws.close());
   await sleep(200);
 }
@@ -1008,6 +1013,107 @@ function standAtNote(n) {
     if (t && t.k === 'note' && t.i === R.notes.indexOf(n)) return { x, y };
   }
   return null;
+}
+
+// Mafia: private notes, the crate and keypad limits, lights-out, taking the croissant
+let trickActed = false; // the lights-out checks need a villain Runner: mafiaActions is run again until one turns up
+async function mafiaActions() {
+  console.log('\n--- mafia: café actions ---');
+  const cs = await startMafia(6, 'A');
+  R = cs[0].start.room;
+  const dbg = cs[0].start.debug;
+  const vid = dbg.mafia.villains[0];
+  const runners = cs.filter(c => c.start.role.isRunner);
+  const crew = runners.filter(c => c.id !== vid);
+  const [c1, c2, c3] = crew;
+  const v = cs.find(c => c.id === vid), vRunner = v.start.role.isRunner;
+  const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  const press = async c => { c.send({ t: 'interact' }); await sleep(250); };
+  const elapsed = c => c.start.timeLimit - c.last.tl;
+  const cups = R.solids.filter(s => s.kind === 'cupboard');
+  const empty = cups.filter(s => s.id !== dbg.truth);
+  const nameOf = c => c.start.runners.find(r => r.id === c.id).name;
+
+  // ----- notes: the symbol goes to the reader alone -----
+  const spot = standAtNote(R.notes[0]);
+  await tp(c1, spot.x, spot.y); await press(c1);
+  await waitFor(() => c1.secret.notes[0]);
+  ok(c1.secret.notes[0] === dbg.noteSyms[0] && c1.secret.notes[1] === null, 'the reader\'s secret holds the note 1 symbol');
+  ok(cs.filter(c => c !== c1).every(c => !c.secret.notes[0]), 'nobody else\'s secret has it');
+  ok(cs.every(c => c.last.nt.every(x => x === null)), 'no state carries a note symbol');
+  ok(cs.every(c => c.toasts.includes('📝 ' + nameOf(c1) + ' read note 1')), 'everyone gets the toast with the name and the number');
+  ok(cs.filter(c => c !== c1).every(c => !dbg.noteSyms.some(sym => c.toasts.join('').includes(sym))), 'the toast carries no symbol');
+  const before = c1.toasts.length;
+  await press(c1);
+  ok(c1.toasts.slice(before).every(t => !/already/i.test(t)), 're-reading a note shows no "already read" toast');
+
+  // ----- crates: one per Runner per café minute -----
+  await tp(c1, standAt(cupCenter(empty[0])).x, standAt(cupCenter(empty[0])).y);
+  await waitFor(() => elapsed(c1) % 3 < 0.5, 4000); // just after a window starts, so both tries are in the same minute
+  c1.send({ t: 'interact' });
+  const sb = standAt(cupCenter(empty[1]));
+  c1.send({ t: 'tp', x: sb.x, y: sb.y }); c1.send({ t: 'interact' });
+  await sleep(400);
+  ok(cs[1].last.op[empty[0].id] === 'empty', 'the first wrong crate opens');
+  ok(cs[1].last.op[empty[1].id] === undefined, 'a second crate in the same minute stays closed');
+  ok(c1.toasts.some(t => /^🐾 You can open another one in 0:0\d$/.test(t)), 'that Runner gets the private toast');
+  ok(cs.filter(c => c !== c1).every(c => !c.toasts.some(t => t.startsWith('🐾 You can'))), 'nobody else does');
+  await sleep(3300); // CCH_MAFIA_MINUTE=3: the next minute
+  await press(c1);
+  ok(cs[1].last.op[empty[1].id] === 'empty', 'the next minute the second crate opens');
+
+  // ----- keypad: a wrong code blocks that Runner for 30 s -----
+  await sleep(3300);
+  const kp = standAtKeypad(), bad = dbg.code === '000' ? '111' : '000';
+  await tp(c1, kp.x, kp.y); await tp(c2, kp.x, kp.y);
+  const bads = () => cs[0].evs.filter(e => e.k === 'badcode').length;
+  c1.send({ t: 'code', code: bad }); await sleep(300);
+  ok(bads() === 1, 'a wrong code is checked');
+  await sleep(3300); // the shared 3 s block is over, the Runner's own 30 s is not
+  c1.send({ t: 'code', code: bad }); await sleep(300);
+  ok(bads() === 1 && c1.toasts.some(t => /^🔢 The keypad ignores you for \d+ s\.$/.test(t)), 'the same Runner is ignored, with a toast');
+  c2.send({ t: 'code', code: bad }); await sleep(300);
+  ok(bads() === 2, 'another Runner is checked after the shared block');
+  ok(!c2.toasts.some(t => /keypad ignores/.test(t)), 'and is not told off');
+
+  // ----- lights-out -----
+  const act = async (c, trig) => {
+    if (trig.k === 'cup') { const s = standAt(cupCenter(cups.find(x => x.id === trig.id))); await tp(c, s.x, s.y); }
+    else if (trig.k === 'note') { const s = standAtNote(R.notes[trig.i]); await tp(c, s.x, s.y); }
+    else if (trig.k === 'pad') await tp(c, kp.x, kp.y);
+    else { const b = R.boxes[trig.i]; await tp(c, b.x + b.w / 2, b.y + b.h / 2); return; }
+    await press(c);
+  };
+  const aside = async c => { const f = farFromKeypad(); await tp(c, f.x, f.y); };
+  const los = () => cs[0].evs.filter(e => e.k === 'lo');
+  if (vRunner) {
+    trickActed = true;
+    const trig = dbg.mafia.tricks[vid].trig;
+    await sleep(3300);
+    if (trig.k !== 'cup') { await act(c3, trig); ok(los().length === 0, 'a crew Runner doing the villain\'s trigger action: no lights-out'); await aside(c3); }
+    await act(v, trig);
+    await waitFor(() => v.secret.lit === 1);
+    ok(cs[1].last.lo === 1 && los().length === 1 && los()[0].i === undefined, 'the villain\'s trigger: state lo, one lo event without a runner index');
+    ok(v.secret.lit === 1 && cs.filter(c => c !== v).every(c => c.secret.lit === 0), 'only the villain\'s own light stays on');
+    ok(cs.every(c => c.toasts.includes('💡 The lights went out!')) && !c1.toasts.some(t => t.startsWith('💡') && t !== '💡 The lights went out!'), 'the toast names nobody');
+    await aside(v); await act(v, trig); await sleep(200);
+    ok(los().length === 1, 'doing it again at once: no second lights-out');
+    await sleep(3200);
+    ok(cs[1].last.lo === 0 && v.secret.lit === 0, 'the lights come back');
+    if (trig.k === 'cup') { await aside(c3); await act(c3, trig); ok(los().length === 1, 'a crew Runner at the same crate: no lights-out'); }
+  }
+
+  // ----- the croissant -----
+  const cs3 = standAt(cupCenter(cups.find(s => s.id === dbg.truth)));
+  await tp(c2, cs3.x, cs3.y); await press(c2);
+  ok(cs[1].last.car === c2.idx(), 'the opener of the right crate carries the croissant');
+  let near = null;
+  for (const [ox, oy] of [[0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]]) if (!isBlocked(c2.me().x + ox, c2.me().y + oy)) { near = { x: c2.me().x + ox, y: c2.me().y + oy }; break; }
+  await tp(c3, near.x, near.y); await press(c3);
+  ok(cs[1].last.car === c3.idx(), 'a Runner next to the carrier takes it with Space / E');
+  ok(cs.every(c => c.toasts.includes('🥐 ' + nameOf(c3) + ' took the croissant from ' + nameOf(c2))), 'the toast names both');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
 }
 
 async function mafiaFallback() {
@@ -1693,6 +1799,9 @@ function snakeUnitTests() {
     await run(mafiaClassic, {});
     for (let i = 0; i < 8 && !trickChecked && (!onlyNames || onlyNames.includes('mafiaClassic')); i++) await run(mafiaClassic, {});
     if (!onlyNames || onlyNames.includes('mafiaClassic')) ok(trickChecked, 'the trick-leak check ran against a villain Runner');
+    await run(mafiaActions, { CCH_ROOM: 'kitchen:0', CCH_MAFIA_MINUTE: '3' });
+    for (let i = 0; i < 8 && !trickActed && (!onlyNames || onlyNames.includes('mafiaActions')); i++) await run(mafiaActions, { CCH_ROOM: 'kitchen:0', CCH_MAFIA_MINUTE: '3' });
+    if (!onlyNames || onlyNames.includes('mafiaActions')) ok(trickActed, 'the lights-out checks ran against a villain Runner');
     await run(mafiaFallback, {});
     await run(mafiaReload, {});
     await run(mafiaOff, {});
