@@ -329,7 +329,7 @@ function startGame() {
 
 // The mafia deal (Classic, and later Part 2 of Two rooms): seats, who is a villain, every Runner's fact and
 // the villains' tricks, and the start spots. Uses the current room R, its cupboards and the round's clues and door.
-function dealMafia(order, { clues, door, truth }) {
+function dealMafia(order, { clues, door, truth }, t0 = 0) {
   const seats = Mafia.dealSeats(order, rotation++, lastVillains);
   lastVillains = seats.villains;
   const { keeper, rest } = Mafia.splitDecoder(door.decoder, door.noteSyms);
@@ -345,7 +345,7 @@ function dealMafia(order, { clues, door, truth }) {
   };
   const boxes = R.boxes.map(b => ({ x: b.x, y: b.y, near: near(b) }));
   const tricks = Mafia.makeTricks(seats.villains.filter(id => seats.runnerIds.includes(id)), { cups: cupboards, truth, notes: 3, boxes, noun: R.noun });
-  const m = Mafia.create({ villains: seats.villains, facts, tricks, t0: 0 });
+  const m = Mafia.create({ villains: seats.villains, facts, tricks, t0 });
   const spots = Mafia.startSpots(R.starts, seats.runnerIds.length, (x, y) => !blocked(x, y, R.runner.half, -1));
   return { runnerIds: seats.runnerIds, roles, m, spots };
 }
@@ -405,13 +405,31 @@ function startPart2() {
   const g = game;
   g.stats.part1 = true;
   ev('part2', R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
-  R = Rooms.tuneRoom(Two.otherTheme(R.id), 2);
+  // Mafia: the café of Part 2 is dealt afresh among everyone of the round who is still here
+  const order = g.team.map(t => players.get(t.id)).filter(p => p && p.connected);
+  const mafiaRound = mafiaOn && order.length >= R.mafia.min;
+  R = Rooms.tuneRoom(Two.otherTheme(R.id), mafiaRound ? order.length - 2 : 2);
   cupboards = R.solids.filter(s => s.kind === 'cupboard');
   let truth = null, clues = null;
   for (const c of shuffle(cupboards)) { clues = makeClues(R, c.id); if (clues) { truth = c.id; break; } }
   if (!clues) { truth = pick(cupboards).id; clues = ['It is NOT the ' + cupboards.find(c => c.id !== truth).name.toLowerCase() + ' ' + R.noun + '.']; }
   const door = makeDoor();
   const labelable = R.solids.filter(s => s.kind !== 'cupboard').map(s => s.id);
+  if (mafiaRound) {
+    const deal = dealMafia(order, { clues, door, truth }, g.timeLimit - g.timeLeft);
+    const bonus = Math.min(R.mafia.extraCap, R.mafia.extraRunnerTime * (deal.runnerIds.length - 2));
+    g.timeLeft += bonus; g.timeLimit += bonus;
+    Object.assign(g, {
+      part: 2, truth, clues, door, code: door.code,
+      notes: [null, null, null], unlocked: false, carrier: -1, cro: false, op: {}, keyCool: 0, doorCool: 0,
+      kd: -1, ke: -1, dop: false,
+      guards: [makeGuard(R.route, R.routeLoop, Rooms.spawnWaypoint(R).index, { x0: 1, x1: R.W - 2 })],
+      runnerIds: deal.runnerIds, roles: deal.roles, team: teamOf(order, deal.runnerIds, deal.roles),
+      runners: deal.runnerIds.map((id, i) => ({ id, x: deal.spots[i].x, y: deal.spots[i].y, input: { dx: 0, dy: 0 }, hid: false, seen: false, watch: 0, watchBy: new Map(), out: false, lostAt: 0 })),
+      mafia: deal.m, cd: null, sec: new Map()
+    });
+    g.intro = INTRO ? RULES.introTiming(g.team.length).total : 0;
+  } else {
   // same jobs as in Part 1 (including hand-overs): only what they hold changes.
   // Both room Mappers now see the whole café (someone who took over a second room keeps one map).
   for (const role of g.roles.values()) {
@@ -439,9 +457,11 @@ function startPart2() {
     const st = R.starts[i % R.starts.length];
     Object.assign(rn, { x: st.x, y: st.y, out: false, input: { dx: 0, dy: 0 }, hid: false, seen: false, watch: 0, watchBy: new Map() });
   });
+  }
   g.parts.push({ t0: r2(g.timeLimit - g.timeLeft), room: R });
   toast("🚪 You're out of the two rooms! Now the café: find the 🥐 and crack the door code.");
-  for (const p of players.values()) if (p.connected) sendStart(p);
+  if (mafiaOn && !mafiaRound) toast(`😈 Mafia needs ${R.mafia.min} players, so this round is without it.`);
+  for (const p of players.values()) if (p.connected) { sendStart(p); if (g.mafia) sendSecret(p); }
 }
 
 const runnersInfo = () => game.runnerIds.map(id => {
@@ -462,7 +482,7 @@ function sendStart(p) {
   if (game.part === 3) msg.need = R.snake.need;
   if (game.mafia) msg.mafia = 1;
   if (DEBUG && game.part !== 3) msg.debug = game.part === 1 ? { keys: game.keys } : { code: game.code, truth: game.truth, decoder: game.door.decoder, noteSyms: game.door.noteSyms };
-  if (DEBUG && game.mafia) {
+  if (DEBUG && game.mafia && msg.debug) {
     const m = game.mafia;
     msg.debug.mafia = { villains: [...m.villains], facts: Object.fromEntries(m.facts), tricks: Object.fromEntries([...m.tricks].map(([id, t]) => [id, { trig: t.trig, text: t.text }])) };
   }
@@ -578,6 +598,7 @@ function startPart3() {
   const S = R.snake;
   const ids = g.team.map(t => t.id).filter(id => players.get(id)); // offline ones too: back within the grace time, they play
   g.part = 3;
+  if (g.mafia) { g.mafiaEnd = g.mafia; g.mafia = null; g.cd = null; g.sec = null; } // the Snake Pit is plain; the end result still needs the mafia round
   g.runnerIds = ids;
   g.roles = new Map(ids.map((id, i) => [id, { isRunner: true, runnerIndex: i, advisors: [] }]));
   g.runners = ids.map((id, i) => {

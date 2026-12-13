@@ -532,9 +532,10 @@ const { solveClues } = require('../clues.js');
 const halfOf = (x) => R.halves.findIndex(h => x >= h.x0 && x < h.x1 + 1);
 // next to the middle door, on the side of room i
 const doorSide = i => ({ x: R.halves[i].x0 > R.middle ? R.middle + 1.5 : R.middle - 0.5, y: R.door.y });
-async function startTwo(n, label) {
+async function startTwo(n, label, withMafia) {
   const cs = [];
   for (let i = 0; i < n; i++) { const c = client(label + i); cs.push(c); await c.joined(); }
+  if (withMafia) { cs[0].send({ t: 'setMafia', on: true }); await waitFor(() => cs.every(c => c.lobby && c.lobby.mafia === true)); }
   cs[0].send({ t: 'mode', mode: 'two' });
   await waitFor(() => cs.every(c => c.lobby && c.lobby.mode === 'two'));
   cs[0].send({ t: 'start' });
@@ -846,6 +847,90 @@ async function twoRoomFallback() {
   await sleep(200);
 }
 
+// Two rooms, Part 1 played the short way: both keys, the middle door, the exit key, both Runners out
+async function playPart1(cs, A, B, tp, use) {
+  const keys = cs[0].start.debug.keys;
+  let sp = standAt(cupCenter(R.solids.find(s => s.id === keys.door))); await tp(A, sp.x, sp.y); await use(A);
+  sp = standAt(cupCenter(R.solids.find(s => s.id === keys.exit))); await tp(B, sp.x, sp.y); await use(B);
+  let ds = doorSide(0); await tp(A, ds.x, ds.y); await use(A);
+  ds = doorSide(1); await tp(B, ds.x, ds.y);
+  await walk(B, R.halves[0].x0 > R.middle ? 1 : -1, 0, 900);
+  const pad = standAtKeypad(); await tp(B, pad.x, pad.y); await use(B);
+  const mat = { x: R.exit.x + R.exit.w / 2, y: R.exit.y + R.exit.h / 2 };
+  await tp(A, mat.x, mat.y); await sleep(200);
+  await tp(B, mat.x, mat.y);
+  await waitFor(() => cs.every(c => c.starts === 2 && (c.start.intro > 0 || (c.last && c.last.rs && c.last.rs.every(r => !r.o)))));
+}
+
+// Two rooms + Mafia: Part 1 as always, Part 2 is a fresh mafia deal
+async function mafiaTwo() {
+  console.log('\n--- two rooms + mafia: the Part 2 re-deal ---');
+  const { cs, A, B, tp, use } = await startTwo(7, 'W', true);
+  ok(cs.every(c => !c.start.mafia && !c.secret && !(c.start.debug && c.start.debug.mafia)), 'Part 1 has no mafia');
+  const tl1 = cs[0].start.timeLimit;
+  await playPart1(cs, A, B, tp, use);
+  const st2 = cs[0].start;
+  await waitFor(() => cs.every(c => c.secret));
+  ok(cs.every(c => c.start.part === 2 && c.start.mafia === 1), 'Part 2 start has mafia: 1');
+  const runners = cs.filter(c => c.start.role.isRunner);
+  ok(runners.length === 5 && new Set(runners.map(c => c.idx())).size === 5, 'Part 2 has 5 Runners');
+  const roles = c => (c.start.role.advisors || []).map(a => a.type);
+  ok(cs.filter(c => roles(c).includes('map')).length === 1 && cs.filter(c => roles(c).includes('clue')).length === 1, '1 Mapper and 1 Clue Keeper');
+  const dbg = st2.debug.mafia;
+  ok(dbg.villains.length === 2, '2 villains with 7 players');
+  const vs = cs.filter(c => dbg.villains.includes(c.id));
+  ok(vs.every(v => v.secret.side === 'villain' && v.secret.partners.length === 1 && dbg.villains.includes(v.secret.partners[0].id) && v.secret.partners[0].id !== v.id), 'each villain knows the other one');
+  ok(cs.filter(c => !dbg.villains.includes(c.id)).every(c => c.secret.side === 'crew' && c.secret.partners.length === 0), 'the rest are crew');
+  ok(runners.every(c => c.secret.fact && c.secret.fact.text === dbg.facts[c.id].text), 'every Runner holds a fresh fact');
+  ok(cs.every(c => c.start.timeLimit === tl1 + 120), 'timeLimit grew by 120 (' + tl1 + ' -> ' + st2.timeLimit + ')');
+  ok(st2.tl > 200 && st2.tl < 300 + 120 && cs[0].last.tl <= st2.tl, 'tl grew by 120 too (' + st2.tl + ' left)');
+  ok(cs[0].start.team.every(t => typeof t.isRunner === 'boolean') && cs[0].start.team.filter(t => t.isRunner).length === 5, 'the team board shows the new seats');
+  ok(cs[0].last.mf === 1 && cs[0].last.cats.length === 1, 'the state has the mafia fields, one cat');
+  ok(cs[0].start.intro === 0, 'no intro without CCH_INTRO');
+  // win the café, then Part 3 must run as always
+  R = st2.room;
+  const A2 = runners.find(c => c.idx() === 0), B2 = runners.find(c => c.idx() === 1);
+  const pad2 = standAtKeypad(); await tp(A2, pad2.x, pad2.y);
+  A2.send({ t: 'code', code: st2.debug.code }); await sleep(200);
+  const sp = standAt(cupCenter(R.solids.find(s => s.id === st2.debug.truth))); await tp(B2, sp.x, sp.y); await use(B2);
+  const mat = { x: R.exit.x + R.exit.w / 2, y: R.exit.y + R.exit.h / 2 };
+  await tp(B2, mat.x, mat.y);
+  await waitFor(() => cs.every(c => c.starts === 3 && c.last && c.last.part === 3));
+  ok(cs.every(c => c.start.part === 3 && c.start.room.snakePit && !c.start.mafia), 'a won mafia café leads into a plain Part 3');
+  await sleep(500);
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// the who-is-who intro comes again for the mafia café of Part 2
+async function mafiaTwoIntro() {
+  console.log('\n--- two rooms + mafia: the Part 2 intro ---');
+  const RULES = require('../public/rules.js');
+  const { cs, A, B, tp, use } = await startTwo(7, 'Y', true);
+  await playPart1(cs, A, B, tp, use);
+  ok(cs.every(c => c.start.part === 2 && c.start.mafia === 1 && c.start.intro > 0 && c.start.intro <= RULES.introTiming(7).total), 'Part 2 intro > 0 (' + cs[0].start.intro + ' s)');
+  ok(cs[0].start.team.length === 7, 'the intro names all 7 players');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// Two rooms + Mafia, but someone leaves during Part 1: 4 left, no mafia in Part 2
+async function mafiaTwoFallback() {
+  console.log('\n--- two rooms + mafia: too few left for Part 2 ---');
+  const { cs, A, B, tp, use } = await startTwo(5, 'X', true);
+  const leaver = cs.find(c => c !== A && c !== B && !(c.start.role.advisors || []).some(a => a.type === 'map' || a.type === 'clue')) || cs.find(c => c !== A && c !== B);
+  leaver.ws.close();
+  await sleep(300);
+  const rest = cs.filter(c => c !== leaver);
+  await playPart1(rest, A, B, tp, use);
+  ok(rest.every(c => c.start.part === 2 && !c.start.mafia && !c.secret), 'Part 2 has no mafia');
+  ok(rest.every(c => c.toasts.includes('😈 Mafia needs 5 players, so this round is without it.')), 'everyone is told why');
+  ok(rest[0].last.mf === undefined && rest[0].start.timeLimit === 300, 'plain state and timer as before');
+  ok(A.start.role.runnerIndex === 0 && B.start.role.runnerIndex === 1, 'roles as today');
+  rest.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
 // Mafia, Classic: the switch, the deal, the secrets (and that nothing else carries them)
 async function startMafia(n, label) {
   const cs = [];
@@ -857,6 +942,7 @@ async function startMafia(n, label) {
   return cs;
 }
 
+let trickChecked = false; // the "no trick text is broadcast" check needs a villain Runner: mafiaClassic is run again until one turns up
 async function mafiaClassic() {
   console.log('\n--- mafia: classic deal ---');
   const cs = await startMafia(6, 'M');
@@ -902,7 +988,8 @@ async function mafiaClassic() {
   ok(!/"(villain|crew)"/.test(JSON.stringify(crew.start.role)), 'the start message role does not carry the side');
   ok(!new RegExp(dbg.villains.map(x => '"villains?"[^}]{0,40}' + x).join('|')).test(text), 'no villain id sits next to "villain"');
   const tricks = Object.values(dbg.tricks).map(t => t.text);
-  ok(tricks.length >= 0 && tricks.every(t => !text.includes(t)), 'no trick text is broadcast');
+  // a trick exists only when the villain is a Runner (about 2 rounds in 3): then it must not be broadcast
+  if (tricks.length) { trickChecked = true; ok(tricks.every(t => t && !text.includes(t)), 'no trick text is broadcast'); }
   const others = runners.filter(c => c !== crew).map(c => dbg.facts[c.id].text).filter(t => t !== dbg.facts[crew.id].text);
   ok(others.every(t => !text.includes(t)), 'no other Runner\'s fact is broadcast');
   ok(!cs.some(c => c.toasts.some(t => /villain|😈/.test(t))), 'no toast names a villain');
@@ -1604,10 +1691,15 @@ function snakeUnitTests() {
     await run(catFlow, { CCH_CAT: '1', CCH_ROOM: 'kitchen:0' });
     await run(twoRoomFallback, {});
     await run(mafiaClassic, {});
+    for (let i = 0; i < 8 && !trickChecked && (!onlyNames || onlyNames.includes('mafiaClassic')); i++) await run(mafiaClassic, {});
+    if (!onlyNames || onlyNames.includes('mafiaClassic')) ok(trickChecked, 'the trick-leak check ran against a villain Runner');
     await run(mafiaFallback, {});
     await run(mafiaReload, {});
     await run(mafiaOff, {});
     await run(twoRoomRules, {});
+    await run(mafiaTwo, { CCH_SNAKE_TIME: '8' });
+    await run(mafiaTwoIntro, { CCH_INTRO: '1' });
+    await run(mafiaTwoFallback, {});
     await run(twoRoomFlow, { CCH_SNAKE_TIME: '8' });
     await run(snakeStart, {});
     await run(snakeFlow, { CCH_SNAKE_TIME: '10' });
