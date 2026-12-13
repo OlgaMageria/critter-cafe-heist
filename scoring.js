@@ -34,7 +34,8 @@ function scoreRound(st) {
 
 function makeBoard() {
   // snake: the Part 3 escape tally, player id -> { name, avatar, escapes, played }
-  return { total: 0, rounds: 0, wins: 0, streak: 0, bestStreak: 0, fastest: null, stars: 0, history: [], snake: {} };
+  // mafia: player id -> { name, avatar, points, crew: { won, played }, villain: { won, played } }
+  return { total: 0, rounds: 0, wins: 0, streak: 0, bestStreak: 0, fastest: null, stars: 0, history: [], snake: {}, mafia: {} };
 }
 
 // entry: { round, room, layout, win, reason, time (seconds used) } + the result of scoreRound
@@ -76,4 +77,26 @@ function snakeTable(board) {
     .sort((a, b) => (b.escapes - a.escapes) || (a.played - b.played) || a.name.localeCompare(b.name));
 }
 
-module.exports = { POINTS, scoreRound, makeBoard, addRound, addSnake, snakeTable };
+// A mafia round: every player gets +1 played on the side they had and +1 won if that side won, plus their personal points.
+// results: [{ id, name, avatar, side: 'crew' | 'villain', won, pts }]
+function addMafia(board, results) {
+  board.mafia = board.mafia || {};
+  for (const r of results) {
+    const e = board.mafia[r.id] || (board.mafia[r.id] = { name: r.name, avatar: r.avatar, points: 0, crew: { won: 0, played: 0 }, villain: { won: 0, played: 0 } });
+    e.name = r.name; e.avatar = r.avatar;
+    const side = r.side === 'villain' ? e.villain : e.crew;
+    side.played++;
+    if (r.won) side.won++;
+    e.points += r.pts;
+  }
+  return board;
+}
+
+// the tally as a list: most points first, then most wins (both sides), then by name
+function mafiaTable(board) {
+  return Object.entries((board && board.mafia) || {})
+    .map(([id, e]) => ({ id, name: e.name, avatar: e.avatar, points: e.points, crew: e.crew, villain: e.villain }))
+    .sort((a, b) => (b.points - a.points) || ((b.crew.won + b.villain.won) - (a.crew.won + a.villain.won)) || a.name.localeCompare(b.name));
+}
+
+module.exports = { POINTS, scoreRound, makeBoard, addRound, addSnake, snakeTable, addMafia, mafiaTable };

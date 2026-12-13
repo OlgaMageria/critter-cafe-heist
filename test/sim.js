@@ -1283,6 +1283,25 @@ function mafiaUnitTests() {
   ok(m.notes.get('a')[1] === null, 'secretFor hands out a copy of the notes');
   const sec = Mafia.secretFor(mkPts(), 'v');
   ok(sec.side === 'villain' && sec.trick.left === M.loUses && Mafia.secretFor(mkPts(), 'c').trick === null && Mafia.secretFor(mkPts(), 'c').side === 'crew', 'secretFor: side and trick');
+
+  console.log('\n--- mafia: tally ---');
+  const Score = require('../scoring.js');
+  ok(JSON.stringify(Score.makeBoard().mafia) === '{}', 'a new board has an empty mafia tally');
+  const tb = Score.makeBoard();
+  Score.addMafia(tb, [
+    { id: 'a', name: 'Ana', avatar: 'cat', side: 'villain', won: true, pts: 105 },
+    { id: 'b', name: 'Ben', avatar: 'dog', side: 'crew', won: false, pts: 20 }
+  ]);
+  Score.addMafia(tb, [{ id: 'a', name: 'Ana', avatar: 'cat', side: 'crew', won: true, pts: 130 }]);
+  const ta = tb.mafia.a, tbn = tb.mafia.b;
+  ok(ta.villain.won === 1 && ta.villain.played === 1 && ta.crew.won === 1 && ta.crew.played === 1 && ta.points === 235, 'Ana: villain 1/1, crew 1/1, 235 points');
+  ok(tbn.crew.won === 0 && tbn.crew.played === 1 && tbn.villain.played === 0 && tbn.points === 20, 'Ben: crew 0/1, 20 points');
+  const mt = Score.mafiaTable(tb);
+  ok(mt.length === 2 && mt[0].id === 'a' && mt[0].points === 235 && mt[0].crew.won === 1 && mt[1].id === 'b', 'mafiaTable: most points first');
+  ok(Score.mafiaTable({}).length === 0, 'mafiaTable of an old board is empty');
+  const old = { total: 0 };
+  Score.addMafia(old, [{ id: 'z', name: 'Zed', avatar: 'x', side: 'crew', won: true, pts: 40 }]);
+  ok(old.mafia.z.points === 40 && old.mafia.z.crew.won === 1, 'an old board without mafia still works with addMafia');
 }
 
 // ----- Part 3: the Snake Pit (snake.js, the tally in scoring.js) -----
