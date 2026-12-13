@@ -19,6 +19,8 @@ const DEBUG = !!process.env.CCH_DEBUG; // test mode: guard is blind, teleport + 
 // unless they set CCH_INTRO=1.
 const INTRO = (require.main === module && !DEBUG) || process.env.CCH_INTRO === '1';
 if (DEBUG && process.env.CCH_MAFIA_MINUTE) require('./public/room.js').mafia.crateEvery = +process.env.CCH_MAFIA_MINUTE; // test mode: a short café minute
+if (DEBUG && process.env.CCH_MAFIA_VOTE) require('./public/room.js').mafia.voteTime = +process.env.CCH_MAFIA_VOTE; // test mode: a short lock-up vote
+if (DEBUG && process.env.CCH_DROP_SECONDS) require('./public/room.js').dropSeconds = +process.env.CCH_DROP_SECONDS; // test mode: a short wait before a round is called off
 if (DEBUG && process.env.CCH_LO_WAIT) require('./public/room.js').mafia.loWait = +process.env.CCH_LO_WAIT; // test mode: a short wait between two lights-outs
 let catSees = !DEBUG || !!process.env.CCH_CAT; // CCH_CAT=1 gives the cat its eyes back in test mode (tests can switch it with {t:'see'})
 
@@ -538,6 +540,27 @@ function recordFrame() {
 const runnerName = rn => { const p = players.get(rn.id); return p ? p.name : 'A Runner'; };
 const runnerOf = id => game && game.runners.find(r => r.id === id);
 
+// The mafia part of the end message; also puts the personal tally on the board (not when the round was called off).
+function mafiaResult(reason) {
+  const g = game, m = g.mafia;
+  const seats = new Map(g.team.map(t => [t.id, t.isRunner ? 'runner' : t.types.includes('map') ? 'map' : 'clue']));
+  const nameOf = id => { const t = g.team.find(x => x.id === id); return t ? t.name : '?'; };
+  const who = t => ({ id: t.id, name: t.name, avatar: t.avatar });
+  const res = {
+    villains: g.team.filter(t => m.villains.has(t.id)).map(t => Object.assign(who(t), { seat: seats.get(t.id) })),
+    winner: reason === 'left' ? null : reason === 'win' ? 'crew' : 'villains',
+    locked: [...m.locked].map(nameOf),
+    tricks: (g.loLog || []).map(l => ({ by: nameOf(l.id), at: l.at })),
+    points: []
+  };
+  if (reason === 'left') return res;
+  const pts = Mafia.points(m, seats, reason);
+  res.points = pts.map(p => Object.assign(who(g.team.find(t => t.id === p.id)), { side: p.side, pts: p.pts, parts: p.parts }));
+  const won = new Map(Mafia.outcome(m, [...seats.keys()], reason).map(o => [o.id, o.won]));
+  Score.addMafia(board, res.points.map(p => ({ id: p.id, name: p.name, avatar: p.avatar, side: p.side, won: !!won.get(p.id), pts: p.pts })));
+  return res;
+}
+
 // The team's result for the round: scored and added to the board, and the end message is built (not sent).
 // Two rooms keeps it while Part 3 is played; everything else sends it right away (endGame).
 function teamResult(reason, who) {
@@ -558,6 +581,7 @@ function teamResult(reason, who) {
     layout: g.mode === 'two' ? first.layoutName + (g.part === 2 ? ' + ' + R.title : '') : R.layoutName,
     win, reason, time, pts: score.pts, stars: score.stars
   });
+  const mafia = g.mafia ? mafiaResult(reason) : null;
   const truth = cupboards.find(c => c.id === g.truth);
   const keyName = id => { const c = first.solids.find(s => s.id === id); return c ? c.name : ''; };
   lastEnd = {
@@ -580,6 +604,11 @@ function teamResult(reason, who) {
       parts: g.parts.map(p => ({ t0: p.t0, room: p.room }))
     }
   };
+  if (mafia) { // the reveal: who the villains were, what they did, and the personal points. (Only now, never during the round.)
+    lastEnd.mafia = mafia;
+    let n = 0;
+    lastEnd.replay.events = lastEnd.replay.events.map(e => (e.k === 'lo' && mafia.tricks[n] ? Object.assign({}, e, { by: mafia.tricks[n++].by }) : e));
+  }
   return lastEnd;
 }
 
@@ -738,6 +767,7 @@ function announceDark() {
   const m = game.mafia;
   if (!m.loStart) return;
   m.loStart = false;
+  (game.loLog = game.loLog || []).push({ id: m.loBy, at: r2(game.timeLimit - game.timeLeft) }); // (who did it: only for the end screen)
   ev('lo', 0, 0);
   toast('💡 The lights went out!');
 }
@@ -749,6 +779,37 @@ function croissantReach(rn, ridx) {
     rs: g.runners.map(r => ({ x: r.x, y: r.y, o: r.out ? 1 : 0 })),
     lockedIdx: g.runners.map((r, i) => (g.mafia.locked.has(r.id) ? i : -1)).filter(i => i >= 0)
   }, ridx, rn.x, rn.y, R.mafia.takeRange);
+}
+// the lock-up vote: who votes (everyone of the round who is here, not locked, not the accused)
+const eligibleFor = target => game.team.filter(t => { const p = players.get(t.id); return p && p.connected && t.id !== target && !game.mafia.locked.has(t.id); }).map(t => t.id);
+const nameOfId = id => { const p = players.get(id); return p ? p.name : 'A player'; };
+// res: what Mafia.cast / Mafia.tick said about the vote on `target`
+function settleVote(res, target) {
+  const g = game;
+  if (res === 'locked') {
+    toast(`🔒 ${nameOfId(target)} is locked up!`);
+    const rn = runnerOf(target);
+    if (rn) {
+      rn.input = { dx: 0, dy: 0 };
+      if (g.runners[g.carrier] === rn) { g.cd = { x: r2(rn.x), y: r2(rn.y) }; g.carrier = -1; } // the croissant stays where they stood
+    }
+  } else if (res === 'failed') toast(`🔓 Not enough votes: ${nameOfId(target)} stays free.`);
+}
+const WHY_NOT = { busy: 'A vote is already running.', locked: 'Locked players cannot start a vote or be voted on.', self: 'You cannot lock yourself up.' };
+function startLockVote(p, target) {
+  const g = game, m = g.mafia;
+  if (!inRound(p.id) || !inRound(target)) return;
+  const why = Mafia.startVote(m, p.id, target, eligibleFor(target));
+  if (!why) { // (the starter's yes may already be enough in a tiny round)
+    settleVote(Mafia.cast(m, p.id, true, eligibleFor(target)), target);
+    return;
+  }
+  send(p, { t: 'toast', text: why === 'cool' ? `🔒 You can start another vote in ${Math.ceil(m.voteCool.get(p.id))} s.` : WHY_NOT[why] });
+}
+function castBallot(p, yes) {
+  const m = game.mafia, v = m.vote;
+  if (!v || !inRound(p.id)) return;
+  settleVote(Mafia.cast(m, p.id, !!yes, eligibleFor(v.target)), v.target);
 }
 function takeCroissant(rn, ridx, t) {
   const g = game;
@@ -1064,7 +1125,13 @@ function update(dt) {
   g.timeLeft -= dt;
   g.doorCool = Math.max(0, g.doorCool - dt);
   g.keyCool = Math.max(0, g.keyCool - dt);
-  if (g.mafia) { Mafia.tick(g.mafia, dt); announceDark(); } // (a vote that runs out: handled with the votes)
+  if (g.mafia) {
+    const v = g.mafia.vote, target = v && v.target;
+    const res = Mafia.tick(g.mafia, dt);
+    if (res) settleVote(res, target);
+    else if (g.mafia.vote) settleVote(Mafia.cast(g.mafia, null, true, eligibleFor(target)), target); // someone dropped out: the need is recounted
+    announceDark();
+  }
 
   // Part 1 of Two rooms: the exit opens with the exit key; once both Runners are out, Part 2 starts
   if (g.part === 1) {
@@ -1082,7 +1149,7 @@ function update(dt) {
   } else
   // exit: needs the door code AND the croissant. The round is won when the croissant carrier is out.
   for (const rn of g.runners) {
-    if (rn.out || !inRect(rn.x, rn.y, R.exit)) continue;
+    if (rn.out || isLocked(rn) || !inRect(rn.x, rn.y, R.exit)) continue;
     if (!g.unlocked) {
       if (g.doorCool === 0) { g.doorCool = 3; toast('🔢 The door has a keypad lock! Find the code: stand near the door and press Space / E.'); }
     } else if (!g.cro) {
@@ -1098,6 +1165,7 @@ function update(dt) {
   if (g.recT >= FRAME_EVERY) { g.recT -= FRAME_EVERY; recordFrame(); }
   const carrier = g.runners[g.carrier];
   if (carrier && carrier.out) {
+    if (g.mafia) Mafia.did(g.mafia, carrier.id, 'carried');
     if (g.mode === 'two' && g.part === 2) { g.teamEnd = teamResult('win', runnerName(carrier)); return startPart3(); }
     return endGame('win', runnerName(carrier));
   }
@@ -1166,6 +1234,7 @@ function swapRunner(idx, toId) {
   if (oldT) { oldT.isRunner = false; oldT.runnerIndex = -1; oldT.types = typesOf(newRole); oldT.holds = holdsOf(newRole); }
   toast(`🔄 ${np.name} takes over ${oldP ? oldP.name : 'the missing Runner'}'s spot as Runner!`);
   sendStart(np);
+  if (game.mafia) { sendSecret(np); if (oldP && oldP.connected) sendSecret(oldP); } // each gets the secret of the seat they now hold
   // everybody else only needs the new names
   for (const p of players.values()) if (p.id !== toId) send(p, { t: 'roster', runners: runnersInfo(), team: game.team });
   broadcastLobby();
@@ -1301,6 +1370,12 @@ wss.on('connection', ws => {
         break;
       case 'setMafia': // host: the Mafia option on or off, for the next round
         if (isHost && phase !== 'playing') { mafiaOn = !!m.on; broadcastLobby(); }
+        break;
+      case 'vote': // a lock-up vote on someone (mafia rounds)
+        if (phase === 'playing' && game && game.mafia && !(game.intro > 0)) startLockVote(me, String(m.target || ''));
+        break;
+      case 'ballot':
+        if (phase === 'playing' && game && game.mafia && !(game.intro > 0)) castBallot(me, m.yes);
         break;
       case 'again': if (isHost && phase === 'ended') startGame(); break;
       case 'lobby':

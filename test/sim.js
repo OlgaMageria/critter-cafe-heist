@@ -897,6 +897,10 @@ async function mafiaTwo() {
   await tp(B2, mat.x, mat.y);
   await waitFor(() => cs.every(c => c.starts === 3 && c.last && c.last.part === 3));
   ok(cs.every(c => c.start.part === 3 && c.start.room.snakePit && !c.start.mafia), 'a won mafia café leads into a plain Part 3');
+  await waitFor(() => cs.every(c => c.end && c.end.snake), 20000);
+  const fe = cs[0].end;
+  ok(fe && fe.snake && fe.mafia && fe.mafia.winner === 'crew' && fe.mafia.villains.length === 2 && fe.mafia.points.length === 7, 'the final end message of Two rooms still carries the mafia result');
+  ok(Object.keys(fe.board.mafia).length === 7 && Object.values(fe.board.mafia).reduce((a, x) => a + x.crew.won, 0) === 5, 'and the tally has the Part 2 crew wins');
   await sleep(500);
   cs.forEach(c => c.ws.close());
   await sleep(200);
@@ -1151,6 +1155,178 @@ async function mafiaActions() {
   ok(cs[1].last.car === c3.idx(), 'a Runner next to the carrier takes it with Space / E');
   ok(cs.every(c => c.toasts.includes('🥐 ' + nameOf(c3) + ' took the croissant from ' + nameOf(c2))), 'the toast names both');
   cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// ----- Mafia: the lock-up vote, the villain reveal and the tally -----
+const freeNear = (x, y) => { for (const [ox, oy] of [[0.3, 0], [-0.3, 0], [0, 0.3], [0, -0.3]]) if (!isBlocked(x + ox, y + oy)) return { x: x + ox, y: y + oy }; return null; };
+const voteOn = c => c.last.vote;
+async function mafiaVote() {
+  console.log('\n--- mafia: lock-up vote ---');
+  const cs = await startMafia(6, 'V');
+  R = cs[0].start.room;
+  const dbg = cs[0].start.debug;
+  const vid = dbg.mafia.villains[0];
+  const v = cs.find(c => c.id === vid), vRunner = v.start.role.isRunner;
+  const crewRun = cs.filter(c => c.start.role.isRunner && c.id !== vid);
+  const [c1, c2, c3] = crewRun;
+  const rest = cs.filter(c => ![v, c1, c2, c3].includes(c));
+  const cups = R.solids.filter(s => s.kind === 'cupboard');
+  const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  const everyToast = t => cs.every(c => c.toasts.includes(t));
+  // c1 carries the croissant
+  const sp = standAt(cupCenter(cups.find(s => s.id === dbg.truth)));
+  await tp(c1, sp.x, sp.y); c1.send({ t: 'interact' });
+  await waitFor(() => cs[0].last.car === c1.idx());
+  ok(cs[0].last.car === c1.idx(), 'c1 carries the croissant');
+
+  // ----- vote 1: lock up the villain -----
+  c2.send({ t: 'vote', target: vid });
+  await waitFor(() => voteOn(cs[0]));
+  ok(voteOn(cs[0]) && voteOn(cs[0]).by === c2.id && voteOn(cs[0]).target === vid && voteOn(cs[0]).yes === 1 && voteOn(cs[0]).need === 3, 'a vote is open: by the starter, 1 yes, 3 needed (' + JSON.stringify(voteOn(cs[0])) + ')');
+  c3.send({ t: 'vote', target: c1.id }); await sleep(200);
+  ok(c3.toasts.includes('A vote is already running.') && voteOn(cs[0]).target === vid, 'one vote at a time (private toast)');
+  v.send({ t: 'ballot', yes: true }); await sleep(200);
+  ok(voteOn(cs[0]).yes === 1, 'the accused cannot vote');
+  c3.send({ t: 'ballot', yes: true }); c1.send({ t: 'ballot', yes: true });
+  await waitFor(() => cs[0].last.lk.includes(vid));
+  ok(cs[0].last.lk.length === 1 && cs[0].last.lk[0] === vid && voteOn(cs[0]) === null, 'the villain is locked, the vote is over');
+  ok(everyToast('🔒 ' + v.name + ' is locked up!'), 'everyone gets the toast');
+  if (vRunner) {
+    await sleep(100);
+    const p0 = { ...v.me() };
+    v.send({ t: 'input', dx: 1, dy: 0 }); await sleep(500); v.send({ t: 'input', dx: 0, dy: 0 }); await sleep(100);
+    ok(Math.hypot(v.me().x - p0.x, v.me().y - p0.y) < 0.01, 'the locked villain cannot move');
+    const trig = dbg.mafia.tricks[vid].trig, kp = standAtKeypad();
+    await doTrick(v, trig, cups, kp);
+    ok(!cs[0].evs.some(e => e.k === 'lo') && cs[0].last.lo === 0, 'and their trigger no longer fires');
+  }
+
+  // ----- vote 2: a crew Runner, not enough yes -----
+  c2.send({ t: 'vote', target: c3.id }); await sleep(250);
+  ok(voteOn(cs[0]) === null && c2.toasts.some(t => /^🔒 You can start another vote in \d+ s\.$/.test(t)), 'the same starter within 30 s is refused (private toast)');
+  c1.send({ t: 'vote', target: c3.id });
+  await waitFor(() => voteOn(cs[0]));
+  ok(voteOn(cs[0]).need === 3, 'with the villain locked, 4 vote on a crew Runner: 3 needed');
+  c2.send({ t: 'ballot', yes: true }); rest[0].send({ t: 'ballot', yes: false }); rest[1].send({ t: 'ballot', yes: false });
+  await waitFor(() => everyToast('🔓 Not enough votes: ' + c3.name + ' stays free.') && voteOn(cs[0]) === null);
+  ok(everyToast('🔓 Not enough votes: ' + c3.name + ' stays free.') && voteOn(cs[0]) === null && cs[0].last.lk.length === 1, 'the vote fails, nobody is locked');
+
+  // ----- vote 3: the carrier -----
+  c3.send({ t: 'vote', target: c1.id });
+  await waitFor(() => voteOn(cs[0]));
+  c2.send({ t: 'ballot', yes: true }); rest[0].send({ t: 'ballot', yes: true });
+  await waitFor(() => cs[0].last.lk.includes(c1.id));
+  ok(cs[0].last.lk.includes(c1.id) && cs[0].last.lk.length === 2, 'the carrier is locked up');
+  const at = cs[0].last.cd;
+  ok(cs[0].last.car === -1 && at && Math.hypot(at.x - c1.me().x, at.y - c1.me().y) < 0.1, 'the croissant drops at their feet');
+  const nearC = freeNear(at.x, at.y);
+  await tp(c2, nearC.x, nearC.y); c2.send({ t: 'interact' });
+  await waitFor(() => cs[0].last.car === c2.idx());
+  ok(cs[0].last.car === c2.idx() && cs[0].last.cd === null, 'another Runner picks it up');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// a vote loses a voter (the need is recounted) or runs out of time (CCH_MAFIA_VOTE=2)
+async function mafiaVoteDrop() {
+  console.log('\n--- mafia: vote with a dropout ---');
+  const cs = await startMafia(7, 'X');
+  const dbg = cs[0].start.debug;
+  const target = dbg.mafia.villains[0];
+  const pool = cs.filter(c => c !== cs[0] && c.id !== target);
+  const dropper = pool.find(c => !c.start.role.isRunner) || pool[0];
+  const voters = cs.filter(c => c !== dropper && c.id !== target);
+  voters[0].send({ t: 'vote', target });
+  await waitFor(() => cs[0].last.vote);
+  ok(cs[0].last.vote && cs[0].last.vote.need === 4, '6 can vote: 4 needed');
+  voters[1].send({ t: 'ballot', yes: true }); voters[2].send({ t: 'ballot', yes: true });
+  await waitFor(() => cs[0].last.vote && cs[0].last.vote.yes === 3);
+  dropper.ws.close();
+  await waitFor(() => cs[0].last.lk.includes(target), 1800);
+  ok(cs[0].last.lk.includes(target), '3 yes lock the villain once a voter has dropped out (5 left, 3 needed)');
+  // time runs out
+  const other = cs.find(c => c.id !== target && c !== dropper && c !== voters[0]);
+  const victim = cs.find(c => c !== dropper && c.id !== target && c !== other);
+  other.send({ t: 'vote', target: victim.id });
+  await waitFor(() => cs[0].last.vote);
+  ok(!!cs[0].last.vote, 'a second vote is open');
+  await waitFor(() => cs[0].toasts.includes('🔓 Not enough votes: ' + victim.name + ' stays free.'), 4000);
+  ok(cs[0].toasts.includes('🔓 Not enough votes: ' + victim.name + ' stays free.') && cs[0].last.vote === null, 'a vote that runs out of time fails');
+  cs.forEach(c => c.ws.close());
+  await sleep(200);
+}
+
+// the end of a mafia round: alarm, won, called off. Every wrong crate or code of the Runners fills the alarm.
+async function mafiaEnd() {
+  console.log('\n--- mafia: reveal and tally ---');
+  const cs = await startMafia(6, 'E');
+  const ids = cs.map(c => c.id);
+  let dbg = cs[0].start.debug;
+  R = cs[0].start.room;
+  const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  const everyEnd = () => cs.every(c => c.end);
+  const tally = () => JSON.parse(JSON.stringify(cs[0].end.board.mafia));
+  await sleep(300);
+  ok(!/"winner"|"seat"/.test(JSON.stringify(cs[1].all)), 'nothing of the reveal is sent during the round');
+
+  // ----- 1: the alarm: the villains win -----
+  const runners = cs.filter(c => c.start.role.isRunner);
+  const empty = R.solids.filter(s => s.kind === 'cupboard' && s.id !== dbg.truth);
+  let i = 0;
+  for (const cup of empty) {
+    if (cs[0].end) break;
+    const s = standAt(cupCenter(cup));
+    await tp(runners[i++ % runners.length], s.x, s.y); runners[(i - 1) % runners.length].send({ t: 'interact' }); await sleep(150);
+  }
+  const kp = standAtKeypad(), bad = dbg.code === '000' ? '111' : '000';
+  for (const c of runners) { if (cs[0].end) break; await tp(c, kp.x, kp.y); c.send({ t: 'code', code: bad }); await sleep(3300); }
+  await waitFor(everyEnd);
+  let e = cs[0].end;
+  ok(e && e.reason === 'alarm' && e.mafia && e.mafia.winner === 'villains', 'alarm: the villains win');
+  ok(JSON.stringify(e.mafia.villains.map(x => x.id).sort()) === JSON.stringify(dbg.mafia.villains.slice().sort()) && e.mafia.villains.every(x => x.name && x.avatar && ['runner', 'map', 'clue'].includes(x.seat)), 'the villains are listed with name, avatar and seat');
+  ok(e.mafia.points.length === 6 && e.mafia.points.every(p => p.name && p.avatar && p.side && Array.isArray(p.parts)), 'every player has personal points with their parts');
+  let b = e.board.mafia, vid = dbg.mafia.villains[0];
+  ok(b[vid].villain.won === 1 && b[vid].villain.played === 1 && b[vid].points >= 80, 'the villain has a win and 60 + 20 points: ' + JSON.stringify(b[vid]));
+  ok(ids.filter(x => !dbg.mafia.villains.includes(x)).every(x => b[x].crew.played === 1 && b[x].crew.won === 0 && b[x].points === 0), 'the crew played, did not win, and has no points here');
+  ok(e.board.rounds === 1, 'the team round is still recorded');
+
+  // ----- 2: the croissant gets out: the crew wins -----
+  const before = tally();
+  cs[0].send({ t: 'again' });
+  await waitFor(() => cs.every(c => c.starts === 2 && inGame(c) && c.secret));
+  dbg = cs[0].start.debug; R = cs[0].start.room;
+  const k = cs.find(c => c.start.role.isRunner && !dbg.mafia.villains.includes(c.id));
+  const pad = standAtKeypad(); await tp(k, pad.x, pad.y);
+  k.send({ t: 'code', code: dbg.code }); await sleep(250);
+  const sp = standAt(cupCenter(R.solids.find(s => s.id === dbg.truth))); await tp(k, sp.x, sp.y);
+  k.send({ t: 'interact' }); await waitFor(() => cs[0].last.car === k.idx());
+  await tp(k, R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
+  await waitFor(everyEnd);
+  e = cs[0].end;
+  ok(e && e.reason === 'win' && e.mafia.winner === 'crew', 'out with the croissant: the crew wins');
+  const kp2 = e.mafia.points.find(p => p.id === k.id);
+  ok(kp2.parts.some(p => /Carried/.test(p.label)) && kp2.parts.some(p => /Found/.test(p.label)) && kp2.parts.some(p => /code/i.test(p.label)) && kp2.pts >= 120, 'the carrier earned win + found + carried + code: ' + kp2.pts);
+  b = e.board.mafia;
+  ok(b[k.id].crew.won === (before[k.id] ? before[k.id].crew.won : 0) + 1 && b[k.id].points === (before[k.id] ? before[k.id].points : 0) + kp2.pts, 'the tally adds a win and the points');
+  ok(dbg.mafia.villains.every(x => b[x].villain.played >= 1 && (b[x].villain.won - (before[x] ? before[x].villain.won : 0)) === 0), 'the villains lost this one');
+  ok(e.board.rounds === 2, 'the team round is recorded');
+
+  // ----- 3: called off: nothing in the tally, the villains are still shown -----
+  const snap = tally();
+  cs[0].send({ t: 'again' });
+  await waitFor(() => cs.every(c => c.starts === 3 && inGame(c) && c.secret));
+  dbg = cs[0].start.debug; R = cs[0].start.room;
+  const d = cs.find(c => c !== cs[0] && c.start.role.isRunner);
+  const sp3 = standAt(cupCenter(R.solids.find(s => s.id === dbg.truth))); await tp(d, sp3.x, sp3.y);
+  d.send({ t: 'interact' }); await waitFor(() => cs[0].last.car === d.idx());
+  d.ws.close();
+  await waitFor(() => cs[0].end, 8000);
+  e = cs[0].end;
+  ok(e && e.reason === 'left' && e.mafia.winner === null, 'the carrier left: called off');
+  ok(e.mafia.villains.length === 1 && e.mafia.villains[0].id === dbg.mafia.villains[0] && e.mafia.points.length === 0, 'the villains are still revealed, no personal points');
+  ok(JSON.stringify(e.board.mafia) === JSON.stringify(snap), 'the tally did not change');
+  cs.forEach(c => { try { c.ws.close(); } catch (x) {} });
   await sleep(200);
 }
 
@@ -1852,6 +2028,9 @@ function snakeUnitTests() {
     await run(mafiaDelay, { CCH_ROOM: 'kitchen:0', CCH_LO_DELAY: '1' });
     for (let i = 0; i < 8 && !delayChecked && (!onlyNames || onlyNames.includes('mafiaDelay')); i++) await run(mafiaDelay, { CCH_ROOM: 'kitchen:0', CCH_LO_DELAY: '1' });
     if (!onlyNames || onlyNames.includes('mafiaDelay')) ok(delayChecked, 'the delay check ran against a villain Runner');
+    await run(mafiaVote, {});
+    await run(mafiaVoteDrop, { CCH_MAFIA_VOTE: '2' });
+    await run(mafiaEnd, { CCH_MAFIA_MINUTE: '0.1', CCH_DROP_SECONDS: '2' });
     await run(mafiaFallback, {});
     await run(mafiaReload, {});
     await run(mafiaOff, {});
