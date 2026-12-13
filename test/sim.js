@@ -1305,6 +1305,10 @@ async function mafiaEnd() {
   ok(b[vid].villain.won === 1 && b[vid].villain.played === 1 && b[vid].points >= 80, 'the villain has a win and 60 + 20 points: ' + JSON.stringify(b[vid]));
   ok(ids.filter(x => !dbg.mafia.villains.includes(x)).every(x => b[x].crew.played === 1 && b[x].crew.won === 0 && b[x].points === 0), 'the crew played, did not win, and has no points here');
   ok(e.board.rounds === 1, 'the team round is still recorded');
+  // balanced points: crew Runners opened empty crates and the first code was wrong
+  const advisors = e.mafia.points.filter(p => !runners.some(c => c.id === p.id));
+  ok(advisors.every(p => !p.parts.some(x => /first try/.test(x.label))), 'a wrong first code: no "first try" part for the crew advisors');
+  ok(advisors.every(p => p.side === 'crew' || (p.parts.find(x => /misled/.test(x.label)) || { pts: 0 }).pts >= 10), 'a villain Mapper/Clue Keeper earned "misled the crew" for the crew\'s empty crates');
 
   // ----- 2: the croissant gets out: the crew wins -----
   const before = tally();
@@ -1863,16 +1867,47 @@ function mafiaUnitTests() {
   const seatsMap = new Map([['v', 'runner'], ['c', 'runner'], ['mp', 'map']]);
   const pt = (mm, id, reason) => Mafia.points(mm, seatsMap, reason).find(r => r.id === id);
   m = mkPts();
-  ok(pt(m, 'v', 'alarm').pts === 105 && pt(m, 'c', 'alarm').pts === 90, 'points on an alarm: villain 105, Runner 90 (' + pt(m, 'v', 'alarm').pts + ', ' + pt(m, 'c', 'alarm').pts + ')');
-  ok(pt(m, 'v', 'win').pts === 45 && pt(m, 'c', 'win').pts === 130 && pt(m, 'mp', 'win').pts === 40 && pt(m, 'mp', 'alarm').pts === 0, 'points on a win: villain 45, Runner 130, Mapper 40');
-  ok(pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden') && pt(m, 'v', 'alarm').parts.reduce((a, p) => a + p.pts, 0) === 105 && pt(m, 'c', 'alarm').side === 'crew', 'points come with the parts that earned them');
+  ok(pt(m, 'v', 'alarm').pts === 115 && pt(m, 'c', 'alarm').pts === 90, 'points on an alarm: villain 115, Runner 90 (' + pt(m, 'v', 'alarm').pts + ', ' + pt(m, 'c', 'alarm').pts + ')');
+  ok(pt(m, 'v', 'win').pts === 55 && pt(m, 'c', 'win').pts === 130 && pt(m, 'mp', 'win').pts === 40 && pt(m, 'mp', 'alarm').pts === 0, 'points on a win: villain 55, Runner 130, Mapper 40');
+  ok(pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden') && pt(m, 'v', 'alarm').parts.reduce((a, p) => a + p.pts, 0) === 115 && pt(m, 'c', 'alarm').side === 'crew', 'points come with the parts that earned them');
   m = mkPts();
   m.yesOn.push({ target: 'v', yes: ['mp', 'c'], villain: true }); m.locked.add('v');
   ok(pt(m, 'mp', 'alarm').pts === 20 && pt(m, 'v', 'alarm').pts === 85 && !pt(m, 'v', 'alarm').parts.some(p => p.label === '🫥 Stayed hidden'), 'catching a villain: +20 for each yes voter, the locked villain loses "hidden"');
   m = mkPts();
   m.yesOn.push({ target: 'c', yes: ['mp', 'v'], villain: false });
-  ok(pt(m, 'mp', 'alarm').pts === -10 && pt(m, 'v', 'alarm').pts === 105, 'locking an innocent: -10 for the crew voter, villain voters get nothing');
+  ok(pt(m, 'mp', 'alarm').pts === -10 && pt(m, 'v', 'alarm').pts === 135, 'locking an innocent: -10 for the crew voter, villain voters get nothing, every villain +20');
   ok(Mafia.points(m, seatsMap, 'left').length === 0, 'points: none when the round is called off');
+  // balanced personal points
+  console.log('\n--- mafia: balanced points ---');
+  const bp = (mm, seats, id, reason) => Mafia.points(mm, new Map(seats), reason).find(r => r.id === id);
+  const labelOf = (r, re) => r.parts.find(p => re.test(p.label));
+  m = mk(['v']);
+  m.did.set('v', { found: 0, carried: 0, note: 0, code: 0, sabotage: 6, trick: 2 });
+  m.yesOn.push({ target: 'c', yes: ['x'], villain: false });
+  let r = bp(m, [['v', 'runner'], ['c', 'runner']], 'v', 'alarm');
+  ok(r.pts === 150 && labelOf(r, /Sabotage/).pts === 20 && labelOf(r, /1× innocent/).pts === 20, 'villain Runner: fail + 2 tricks + capped sabotage + hidden + innocent = 150 (' + r.pts + ')');
+  m = mk(['v']); m.emptyByCrew = 6;
+  m.yesOn.push({ target: 'c', yes: ['x'], villain: false });
+  r = bp(m, [['v', 'map'], ['c', 'runner']], 'v', 'alarm');
+  ok(r.pts === 150 && labelOf(r, /6?4× misled|4× misled/).pts === 40, 'villain Mapper: fail + hidden + capped misled + innocent = 150 (' + r.pts + ')');
+  ok(!bp(m, [['v', 'runner']], 'v', 'alarm').parts.some(p => /misled/.test(p.label)), 'a villain Runner is never "misled the crew"');
+  m = mk(['v']); m.croFound = true; m.emptyTotal = 1; m.firstCode = true;
+  m.yesOn.push({ target: 'v', yes: ['k'], villain: true });
+  r = bp(m, [['k', 'clue'], ['v', 'runner']], 'k', 'win');
+  ok(r.pts === 110 && labelOf(r, /Clean heist/).pts === 30 && labelOf(r, /first try/).pts === 20, 'crew Clue Keeper: win + clean + first code + caught = 110 (' + r.pts + ')');
+  m.emptyTotal = 2;
+  ok(bp(m, [['k', 'clue']], 'k', 'win').pts === 80, 'two empty containers: no clean heist (80)');
+  m.emptyTotal = 1; m.firstCode = false;
+  ok(!bp(m, [['k', 'clue']], 'k', 'win').parts.some(p => /first try/.test(p.label)), 'first code wrong: no first-try part');
+  m.croFound = false;
+  ok(!bp(m, [['k', 'map']], 'k', 'alarm').parts.some(p => /Clean/.test(p.label)), 'croissant not found: no clean heist');
+  m = mk(['v']); m.did.set('r', { found: 1, carried: 1, note: 3, code: 1, sabotage: 0, trick: 0 });
+  m.croFound = true; m.firstCode = true; m.yesOn.push({ target: 'v', yes: ['r'], villain: true });
+  r = bp(m, [['r', 'runner'], ['v', 'runner']], 'r', 'win');
+  ok(r.pts === 155, 'crew Runner max with a catch stays 155 (' + r.pts + ')');
+  m = mk(['v']); m.locked.add('v');
+  ok(!bp(m, [['v', 'runner']], 'v', 'alarm').parts.some(p => /hidden/.test(p.label)) && Mafia.points(m, new Map([['v', 'runner']]), 'left').length === 0, 'a locked villain: no hidden; called off: nothing');
+  ok(m.emptyByCrew === 0 && m.emptyTotal === 0 && m.firstCode === null && m.croFound === false, 'create starts the new counters at zero');
   // lock votes remember the target's side; trigger counts the deed
   m = mk(['v'], { tricks: new Map([['v', { trig: { k: 'pad' }, text: 't' }]]) });
   Mafia.trigger(m, 'v', { k: 'pad' });

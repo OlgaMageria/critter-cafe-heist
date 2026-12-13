@@ -130,7 +130,9 @@ A who-is-who screen shows only the public jobs, never sides. Then each player's 
 | --- | --- |
 | Everyone on the crew | heist won **+40** · yes vote on a lock-up that catches a villain **+20** (the player who started it counts as yes) |
 | Crew Runners, extra | found the croissant **+30** · carried it out **+30** · first read of each note **+5** · typed the right code **+20** |
-| Every villain | heist failed **+60** · each lights-out **+10** · each empty crate or wrong code they caused **+5** · never locked up **+20** |
+| Crew Mapper and Clue Keeper, extra | clean heist (croissant found and at most 1 empty container opened in the café) **+30** · the first code typed in the café was right **+20** |
+| Every villain | heist failed **+60** · each lights-out **+10** · each empty crate or wrong code they caused **+5** (at most 4 times) · never locked up **+30** · each crew player locked up by a vote **+20** |
+| Villain Mapper and Clue Keeper, extra | each empty container a crew Runner opened **+10** (at most 4 times) |
 | Penalty | crew voting yes on a lock-up of another crew player **-10** |
 
 **The tally.** The scoreboard has a **🏅 Personal points** leaderboard (each player's points total, plus 😇 crew wins / rounds as crew and 😈 villain wins / rounds as villain). Reset scores clears it. All the numbers live in `public/room.js` under `mafia` (and `mafia.points`).

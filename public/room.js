@@ -87,7 +87,7 @@
       loTime: 3, loUses: 2, loWait: 20, crateEvery: 60, padBlock: 30,
       extraRunnerTime: 40, extraCap: 120, voteTime: 20, voteCool: 30, takeRange: 1.0,
       // personal points, mafia rounds only
-      points: { win: 40, catchVote: 20, found: 30, carried: 30, note: 5, code: 20, fail: 60, trick: 10, sabotage: 5, hidden: 20, badVote: -10 }
+      points: { win: 40, catchVote: 20, found: 30, carried: 30, note: 5, code: 20, fail: 60, trick: 10, sabotage: 5, sabotageMax: 4, hidden: 30, innocent: 20, misled: 10, misledMax: 4, clean: 30, firstCode: 20, badVote: -10 }
     },
     // Opening a wrong container: alarm penalty, and the guard goes on alert for a while
     wrongPenalty: 25,

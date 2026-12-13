@@ -874,7 +874,7 @@ function doInteract(rn, ridx) {
     Mafia.crateUsed(mf, rn.id, elapsed);
   }
   if (best.id === game.truth) {
-    if (mf) Mafia.did(mf, rn.id, 'found');
+    if (mf) { Mafia.did(mf, rn.id, 'found'); mf.croFound = true; }
     game.op[best.id] = 'croissant';
     game.cro = true;
     game.carrier = ridx;
@@ -890,6 +890,7 @@ function doInteract(rn, ridx) {
 // an empty container: noise, alarm, and the cat of that room comes to look
 function wrongContainer(rn, ridx, best, who) {
   game.op[best.id] = 'empty';
+  if (game.mafia) { game.mafia.emptyTotal++; if (!game.mafia.villains.has(rn.id)) game.mafia.emptyByCrew++; }
   game.alarm = Math.min(100, game.alarm + R.wrongPenalty);
   guardAt(best.x + 0.5).alert = R.alertSeconds;
   game.stats.wrong++;
@@ -941,6 +942,7 @@ function tryCode(rn, raw) {
   if (game.keyCool > 0) return;
   const code = String(raw || '').replace(/\D/g, '').slice(0, 3);
   if (code.length < 3) return;
+  if (mf && mf.firstCode === null) mf.firstCode = code === game.code; // the first try in the café, by anyone
   if (code === game.code) {
     if (mf) Mafia.did(mf, rn.id, 'code');
     game.unlocked = true;

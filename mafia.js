@@ -129,7 +129,7 @@ function create({ villains, facts, tricks, t0 }) {
   return {
     villains: new Set(villains), facts, tricks: t, notes: new Map(), crate: new Map(), pad: new Map(),
     lo: 0, loIn: 0, loBy: null, loStart: false, lit: null, locked: new Set(), vote: null, voteCool: new Map(), t0: t0 || 0,
-    did: new Map(), yesOn: []
+    did: new Map(), yesOn: [], emptyByCrew: 0, emptyTotal: 0, firstCode: null, croFound: false
   };
 }
 
@@ -261,10 +261,21 @@ function points(m, seats, reason) {
       const bad = m.yesOn.filter(l => l.yes.includes(id) && !l.villain).length;
       add('🔒 Caught a villain', caught * P.catchVote);
       add('🙈 Locked up an innocent', bad * P.badVote);
+      if (seat !== 'runner') {
+        if (m.croFound && m.emptyTotal <= 1) add('✨ Clean heist', P.clean);
+        if (m.firstCode === true) add('🎯 Code right first try', P.firstCode);
+      }
     } else {
       add('😈 Heist failed', reason === 'win' ? 0 : P.fail);
       add('💡 ' + (d.trick || 0) + '× lights out', (d.trick || 0) * P.trick);
-      add('🧨 Sabotage', (d.sabotage || 0) * P.sabotage);
+      const sab = Math.min(d.sabotage || 0, P.sabotageMax);
+      add('🧨 Sabotage', sab * P.sabotage);
+      const innocent = m.yesOn.filter(l => !l.villain).length;
+      add('🙈 ' + innocent + '× innocent locked up', innocent * P.innocent);
+      if (seat !== 'runner') {
+        const mis = Math.min(m.emptyByCrew || 0, P.misledMax);
+        add('🧭 ' + mis + '× misled the crew', mis * P.misled);
+      }
       add('🫥 Stayed hidden', m.locked.has(id) ? 0 : P.hidden);
     }
     out.push({ id, side, pts: parts.reduce((a, p) => a + p.pts, 0), parts });
