@@ -350,7 +350,7 @@ function dealMafia(order, { clues, door, truth }, t0 = 0) {
   const boxes = R.boxes.map(b => ({ x: b.x, y: b.y, near: near(b) }));
   const tricks = Mafia.makeTricks(seats.villains.filter(id => seats.runnerIds.includes(id)), { cups: cupboards, truth, notes: 3, boxes, noun: R.noun });
   const m = Mafia.create({ villains: seats.villains, facts, tricks, t0 });
-  const spots = Mafia.startSpots(R.starts, seats.runnerIds.length, (x, y) => !blocked(x, y, R.runner.half, -1));
+  const spots = Mafia.startSpots(R.starts, seats.runnerIds.length, (x, y) => !blocked(x, y, R.runner.half, -1) && !R.boxes.some(b => inRect(x, y, b)));
   return { runnerIds: seats.runnerIds, roles, m, spots };
 }
 
@@ -412,6 +412,7 @@ function startPart2() {
   // Mafia: the café of Part 2 is dealt afresh among everyone of the round who is still here
   const order = g.team.map(t => players.get(t.id)).filter(p => p && p.connected);
   const mafiaRound = mafiaOn && order.length >= R.mafia.min;
+  if (mafiaRound) g.parts[g.parts.length - 1].runners = runnersInfo(); // the replay names Part 1's critters as they were
   R = Rooms.tuneRoom(Two.otherTheme(R.id), mafiaRound ? order.length - 2 : 2);
   cupboards = R.solids.filter(s => s.kind === 'cupboard');
   let truth = null, clues = null;
@@ -543,7 +544,8 @@ const runnerOf = id => game && game.runners.find(r => r.id === id);
 // The mafia part of the end message; also puts the personal tally on the board (not when the round was called off).
 function mafiaResult(reason) {
   const g = game, m = g.mafia;
-  const seats = new Map(g.team.map(t => [t.id, t.isRunner ? 'runner' : t.types.includes('map') ? 'map' : 'clue']));
+  // (a late joiner who took a Runner's seat leaves the old player a spectator: no seat, no points, no tally)
+  const seats = new Map(g.team.filter(t => t.isRunner || t.types.length).map(t => [t.id, t.isRunner ? 'runner' : t.types.includes('map') ? 'map' : 'clue']));
   const nameOf = id => { const t = g.team.find(x => x.id === id); return t ? t.name : '?'; };
   const who = t => ({ id: t.id, name: t.name, avatar: t.avatar });
   const res = {
@@ -557,7 +559,7 @@ function mafiaResult(reason) {
   const pts = Mafia.points(m, seats, reason);
   res.points = pts.map(p => Object.assign(who(g.team.find(t => t.id === p.id)), { side: p.side, pts: p.pts, parts: p.parts }));
   const won = new Map(Mafia.outcome(m, [...seats.keys()], reason).map(o => [o.id, o.won]));
-  Score.addMafia(board, res.points.map(p => ({ id: p.id, name: p.name, avatar: p.avatar, side: p.side, won: !!won.get(p.id), pts: p.pts })));
+  g.mafiaRows = res.points.map(p => ({ id: p.id, name: p.name, avatar: p.avatar, side: p.side, won: !!won.get(p.id), pts: p.pts })); // onto the board when the round is over
   return res;
 }
 
@@ -601,7 +603,7 @@ function teamResult(reason, who) {
     },
     replay: {
       every: FRAME_EVERY, duration: time, frames: g.frames.slice(), events: g.events.slice(), runners: runnersInfo(), route: R.route,
-      parts: g.parts.map(p => ({ t0: p.t0, room: p.room }))
+      parts: g.parts.map(p => (p.runners ? { t0: p.t0, room: p.room, runners: p.runners } : { t0: p.t0, room: p.room }))
     }
   };
   if (mafia) { // the reveal: who the villains were, what they did, and the personal points. (Only now, never during the round.)
@@ -615,6 +617,7 @@ function teamResult(reason, who) {
 function endGame(reason, who) {
   if (phase !== 'playing') return;
   teamResult(reason, who);
+  if (game.mafiaRows) Score.addMafia(board, game.mafiaRows);
   phase = 'ended';
   sendAll(lastEnd);
   broadcastLobby();
@@ -629,7 +632,7 @@ function startPart3() {
   const S = R.snake;
   const ids = g.team.map(t => t.id).filter(id => players.get(id)); // offline ones too: back within the grace time, they play
   g.part = 3;
-  if (g.mafia) { g.mafiaEnd = g.mafia; g.mafia = null; g.cd = null; g.sec = null; } // the Snake Pit is plain; the end result still needs the mafia round
+  if (g.mafia) { g.mafia = null; g.cd = null; g.sec = null; } // the Snake Pit is plain
   g.runnerIds = ids;
   g.roles = new Map(ids.map((id, i) => [id, { isRunner: true, runnerIndex: i, advisors: [] }]));
   g.runners = ids.map((id, i) => {
@@ -726,6 +729,7 @@ function endSnake() {
   sendAll(snakeState());
   const who = rn => { const p = players.get(rn.id); return { id: rn.id, name: p ? p.name : '?', avatar: p ? p.avatar : '🐭' }; };
   Score.addSnake(board, g.runners.map(rn => Object.assign(who(rn), { escaped: rn.st === 1 })));
+  if (g.mafiaRows) Score.addMafia(board, g.mafiaRows); // a Two-rooms mafia tally waits for the end, so the lobby never shows the villains early
   lastEnd = Object.assign(g.teamEnd, {
     snake: {
       order: g.order.map(id => who(g.runners.find(rn => rn.id === id))),

@@ -660,9 +660,9 @@
     const saved = R;
     const { part, t1 } = partAt(rp, t);
     setRoom(part.room);
-    try { drawReplayPart(ctx, rp, rv, t, part.t0, t1); } finally { setRoom(saved); }
+    try { drawReplayPart(ctx, rp, rv, t, part.t0, t1, part.runners || rp.runners || []); } finally { setRoom(saved); }
   }
-  function drawReplayPart(ctx, rp, rv, t, t0, t1) {
+  function drawReplayPart(ctx, rp, rv, t, t0, t1, runners) { // runners: the critters of this part (Two rooms + Mafia deals afresh in Part 2)
     ctx.clearRect(0, 0, W, H);
     const evs = rp.events.filter(e => e.at <= t && e.at >= t0 && e.at < t1 && e.k !== 'part2');
     const ul = evs.some(e => e.k === 'unlock');
@@ -702,7 +702,7 @@
     ctx.setLineDash([]);
     // every Runner's whole path so far (in this part)
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-    (rp.runners || []).forEach((_, i) => {
+    runners.forEach((_, i) => {
       ctx.strokeStyle = RINGS[i % RINGS.length]; ctx.globalAlpha = 0.75; ctx.lineWidth = 3.5;
       ctx.beginPath();
       let pen = false;
@@ -722,7 +722,7 @@
     drawFx(ctx, evs.filter(e => t - e.at < FX_LIFE && e.k !== 'lo').map(e => ({ x: e.x, y: e.y, e: REPLAY_FX[e.k] || '✨', t0: e.at, big: e.k === 'pounce' || e.k === 'wrong' })), t);
     f.r.forEach((r, i) => {
       if (r[2] & 4) return;
-      const info = (rp.runners || [])[i] || {};
+      const info = runners[i] || {};
       const holds = evs.some(e => e.k === 'key' && e.i === i) && !evs.some(e => (e.k === 'mdoor' || e.k === 'unlock') && e.i === i);
       drawRunner(ctx, { x: r[0], y: r[1], avatar: info.avatar, name: info.name, idx: i },
         { hid: r[2] & 1, carry: !!foundEv && foundEv.i === i, key: R.twoRoom && holds, tm: t, tag: true });

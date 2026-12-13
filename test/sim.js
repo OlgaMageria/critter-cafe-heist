@@ -889,6 +889,8 @@ async function mafiaTwo() {
   ok(cs[0].start.intro === 0, 'no intro without CCH_INTRO');
   // win the café, then Part 3 must run as always
   R = st2.room;
+  await waitFor(() => cs[0].last.rs.length === 5);
+  ok(runners.every(c => { const p = cs[0].last.rs[c.idx()]; return !R.boxes.some(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h); }), 'nobody starts Part 2 inside a hiding box');
   const A2 = runners.find(c => c.idx() === 0), B2 = runners.find(c => c.idx() === 1);
   const pad2 = standAtKeypad(); await tp(A2, pad2.x, pad2.y);
   A2.send({ t: 'code', code: st2.debug.code }); await sleep(200);
@@ -897,10 +899,15 @@ async function mafiaTwo() {
   await tp(B2, mat.x, mat.y);
   await waitFor(() => cs.every(c => c.starts === 3 && c.last && c.last.part === 3));
   ok(cs.every(c => c.start.part === 3 && c.start.room.snakePit && !c.start.mafia), 'a won mafia café leads into a plain Part 3');
+  const lobbyTally = c => c.all.filter(m => m.t === 'lobby').map(m => Object.keys((m.board && m.board.mafia) || {}).length);
+  ok(cs.every(c => lobbyTally(c).length > 0 && lobbyTally(c).every(n => n === 0)), 'during Part 3 no lobby message carries the mafia tally yet (nobody learns the villains early)');
   await waitFor(() => cs.every(c => c.end && c.end.snake), 20000);
   const fe = cs[0].end;
   ok(fe && fe.snake && fe.mafia && fe.mafia.winner === 'crew' && fe.mafia.villains.length === 2 && fe.mafia.points.length === 7, 'the final end message of Two rooms still carries the mafia result');
   ok(Object.keys(fe.board.mafia).length === 7 && Object.values(fe.board.mafia).reduce((a, x) => a + x.crew.won, 0) === 5, 'and the tally has the Part 2 crew wins');
+  ok(fe.replay.runners.length === 5 && fe.replay.parts[0].runners && fe.replay.parts[0].runners.map(r => r.id).join() === [A.id, B.id].join(), 'the replay names Part 1\'s two critters for Part 1 and the five of Part 2 for Part 2');
+  await waitFor(() => cs.every(c => lobbyTally(c).slice(-1)[0] === 7));
+  ok(cs.every(c => lobbyTally(c).slice(-1)[0] === 7), 'once the round is over the lobby shows the tally');
   await sleep(500);
   cs.forEach(c => c.ws.close());
   await sleep(200);
@@ -1072,6 +1079,8 @@ async function mafiaActions() {
   const cups = R.solids.filter(s => s.kind === 'cupboard');
   const empty = cups.filter(s => s.id !== dbg.truth);
   const nameOf = c => c.start.runners.find(r => r.id === c.id).name;
+  // game time, not wall time: the server's tick is capped at 0.1 s, so under load the café clock lags behind real time
+  const gwait = async secs => { const t0 = cs[1].last.tl; await waitFor(() => t0 - cs[1].last.tl >= secs, 30000); };
 
   // ----- notes: the symbol goes to the reader alone -----
   const spot = standAtNote(R.notes[0]);
@@ -1097,18 +1106,18 @@ async function mafiaActions() {
   ok(cs[1].last.op[empty[1].id] === undefined, 'a second crate in the same minute stays closed');
   ok(c1.toasts.some(t => /^🐾 You can open another one in 0:0\d$/.test(t)), 'that Runner gets the private toast');
   ok(cs.filter(c => c !== c1).every(c => !c.toasts.some(t => t.startsWith('🐾 You can'))), 'nobody else does');
-  await sleep(3300); // CCH_MAFIA_MINUTE=3: the next minute
+  await waitFor(() => c1.secret.crateIn === 0, 15000); // CCH_MAFIA_MINUTE=3: the next minute
   await press(c1);
   ok(cs[1].last.op[empty[1].id] === 'empty', 'the next minute the second crate opens');
 
   // ----- keypad: a wrong code blocks that Runner for 30 s -----
-  await sleep(3300);
+  await gwait(3.3);
   const kp = standAtKeypad(), bad = dbg.code === '000' ? '111' : '000';
   await tp(c1, kp.x, kp.y); await tp(c2, kp.x, kp.y);
   const bads = () => cs[0].evs.filter(e => e.k === 'badcode').length;
   c1.send({ t: 'code', code: bad }); await sleep(300);
   ok(bads() === 1, 'a wrong code is checked');
-  await sleep(3300); // the shared 3 s block is over, the Runner's own 30 s is not
+  await gwait(3.3); // the shared 3 s block is over, the Runner's own 30 s is not
   c1.send({ t: 'code', code: bad }); await sleep(300);
   ok(bads() === 1 && c1.toasts.some(t => /^🔢 The keypad ignores you for \d+ s\.$/.test(t)), 'the same Runner is ignored, with a toast');
   c2.send({ t: 'code', code: bad }); await sleep(300);
@@ -1128,7 +1137,7 @@ async function mafiaActions() {
   if (vRunner) {
     trickActed = true;
     const trig = dbg.mafia.tricks[vid].trig;
-    await sleep(3300);
+    await gwait(3.3);
     await act(c3, trig); ok(los().length === 0, 'a crew Runner doing the villain\'s trigger action first: no lights-out'); await aside(c3);
     await act(v, trig);
     await waitFor(() => v.secret.lit === 1);
@@ -1137,11 +1146,13 @@ async function mafiaActions() {
     ok(cs.every(c => c.toasts.includes('💡 The lights went out!')) && !c1.toasts.some(t => t.startsWith('💡') && t !== '💡 The lights went out!'), 'the toast names nobody');
     await aside(v); await act(v, trig); await sleep(200);
     ok(los().length === 1, 'doing it again at once: no second lights-out (the 4 s wait, not an open crate)');
-    await sleep(3200);
+    await waitFor(() => cs[1].last.lo === 0 && v.secret.lit === 0);
     ok(cs[1].last.lo === 0 && v.secret.lit === 0, 'the lights come back');
-    await aside(v); await act(v, trig); await sleep(200);
+    await waitFor(() => v.secret.trick && v.secret.trick.wait === 0); // (the 4 s wait runs on game time)
+    await aside(v); await act(v, trig); await waitFor(() => cs[1].last.lo === 1, 3000);
     ok(los().length === 2 && cs[1].last.lo === 1, 'the second use works after the wait (' + trig.k + '), even when someone else opened the crate first');
-    await aside(v); await sleep(3300); await act(v, trig); await sleep(200);
+    await waitFor(() => cs[1].last.lo === 0);
+    await aside(v); await gwait(4.3); await act(v, trig); await sleep(200);
     ok(los().length === 2, 'only 2 uses');
   }
 
@@ -1331,6 +1342,32 @@ async function mafiaEnd() {
   ok(e.mafia.villains.length === 1 && e.mafia.villains[0].id === dbg.mafia.villains[0] && e.mafia.points.length === 0, 'the villains are still revealed, no personal points');
   ok(JSON.stringify(e.board.mafia) === JSON.stringify(snap), 'the tally did not change');
   cs.forEach(c => { try { c.ws.close(); } catch (x) {} });
+  await sleep(200);
+}
+
+// a late joiner takes a dropped Runner's seat: the old player is a spectator, with no points and no tally
+async function mafiaSwapEnd() {
+  console.log('\n--- mafia: a swapped-out Runner ---');
+  const cs = await startMafia(6, 'S');
+  const dbg = cs[0].start.debug; R = cs[0].start.room;
+  const old = cs.find(c => c !== cs[0] && c.start.role.isRunner), oldIdx = old.idx();
+  old.ws.close(); await old.closed;
+  await waitFor(() => cs[0].last.rs[oldIdx] && cs[0].last.rs[oldIdx].c === 0);
+  const late = client('Slate'); await late.joined();
+  cs[0].send({ t: 'swap', runner: oldIdx, to: late.id });
+  await waitFor(() => late.start && late.secret && late.start.role.isRunner);
+  const tp = async (c, x, y) => { c.send({ t: 'tp', x, y }); await sleep(150); };
+  const pad = standAtKeypad(); await tp(late, pad.x, pad.y);
+  late.send({ t: 'code', code: dbg.code }); await sleep(250);
+  const sp = standAt(cupCenter(R.solids.find(s => s.id === dbg.truth))); await tp(late, sp.x, sp.y);
+  late.send({ t: 'interact' }); await waitFor(() => cs[0].last.car === late.idx());
+  await tp(late, R.exit.x + R.exit.w / 2, R.exit.y + R.exit.h / 2);
+  await waitFor(() => cs[0].end);
+  const e = cs[0].end;
+  ok(e && e.mafia && e.mafia.winner === 'crew', 'the new Runner got the croissant out');
+  ok(e.mafia.points.length === 6 && e.mafia.points.some(p => p.id === late.id) && !e.mafia.points.some(p => p.id === old.id), 'the old player gets no personal points row');
+  ok(!e.board.mafia[old.id] && e.board.mafia[late.id], 'and nothing in the tally; the new Runner is in it');
+  cs.forEach(c => { try { c.ws.close(); } catch (x) {} }); late.ws.close();
   await sleep(200);
 }
 
@@ -2037,6 +2074,7 @@ function snakeUnitTests() {
     if (!onlyNames || onlyNames.includes('mafiaVote')) ok(voteChecked, 'the locked-villain checks ran against a villain Runner');
     await run(mafiaVoteDrop, { CCH_MAFIA_VOTE: '2' });
     await run(mafiaEnd, { CCH_MAFIA_MINUTE: '0.1', CCH_DROP_SECONDS: '2' });
+    await run(mafiaSwapEnd, {});
     await run(mafiaFallback, {});
     await run(mafiaReload, {});
     await run(mafiaOff, {});
