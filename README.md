@@ -1,8 +1,18 @@
-# 🐭🥐 Critter Cafe Heist (v0.4: a cat that chases, team scores, replays)
+# 🐭🥐 Critter Cafe Heist
 
 A co-op coffee-break game for remote teams. 1 to 15 players, about 5 minutes per round.
-One player is the **Runner**, a tiny critter (the animal they picked) sneaking through a cafe at night.
+The **Runners** are tiny critters (the animal each player picked) sneaking through a cafe at night.
 Everyone else is a **specialist with a private screen**, and you only win by talking (on Google Meet).
+
+## Game modes
+
+| Mode | Players | In short |
+| --- | --- | --- |
+| 🥐 **Classic** | 1+ | One café: find the golden croissant, crack the door code, get out before the alarm or the timer. |
+| 🚪🚪 **Two rooms** | 5+ | Three parts in one round: **two rooms** joined by a middle door (keys instead of a croissant), then **the café**, then, if the café is won, **🐍 the Snake Pit**, every critter for themselves. |
+| 😈 **Mafia** (a switch) | 5+ | Works with both modes. In the café, secret villains try to make the heist fail, every Runner holds a secret fact, the crew can vote to lock someone up, and everybody plays for **personal points**. |
+
+The host picks the mode and the Mafia switch in the waiting room. With too few players, the round falls back to Classic or plays without Mafia, and the game says so.
 
 ## Run it
 
@@ -66,7 +76,7 @@ Clues can also say "NOT on the north wall" etc. A start-up check validates every
 6. The alarm only goes up from touches, wrong containers and wrong codes. It cools down slowly (2% per second) while the cat is calm, but not while it chases someone or washes its paws. Alarm at 100%, or the timer running out, and you lose.
 7. Outside a Runner's flashlight the room is completely dark.
 
-### Two-rooms mode
+### 🚪🚪 Two rooms
 
 Picked by the host in the waiting room (needs **5+ players**: 2 Runners, a Clue Keeper and a Mapper for each room; with fewer the round is Classic). Exactly **2 Runners**, one timer of **5:00** for the whole round.
 
@@ -79,11 +89,15 @@ Picked by the host in the waiting room (needs **5+ players**: 2 Runners, a Clue 
 - The Clue Keepers hold clues for both keys (with 2 Clue Keepers each takes one room); clues about walls mean that room's own walls.
 - **Each Mapper sees only their own room** (and the Runner in it); the other room is dark on their screen. If a Mapper loses their connection for 5 seconds, the other Mapper gets their room too.
 
-**Part 2: the café.** Both Runners appear in a random Classic room (from another theme) and it plays exactly like Classic with 2 Runners: croissant, sticky notes, door code. Both Mappers now see the whole café. The timer and the alarm carry on from Part 1, and the round gets one score (keys +15 each, middle door +15, out of the two rooms +30, plus the usual points) and one replay of both parts.
+**Part 2: the café.** Both Runners appear in a random Classic room (from another theme) and it plays exactly like Classic with 2 Runners: croissant, sticky notes, door code. Both Mappers now see the whole café. The timer and the alarm carry on from Part 1, and the round gets one score (keys +15 each, middle door +15, out of the two rooms +30, plus the usual points) and one replay of both parts. With **😈 Mafia** on, Part 2 is the mafia café instead: the jobs are dealt fresh (1 Mapper, 1 Clue Keeper, everyone else a Runner) with a new who-is-who screen (see 😈 Mafia below).
 
-**Part 3: the Snake Pit** (only when the café is won). The team score is already in; now it's **every critter for themselves**. Every player of the round (not someone who joined during it) gets a critter in a fully lit 20 x 12 pit with one big snake and no cats. Walk over **3 🍪 crumbs**, then dive into one of the **4 mouse holes** (one in each wall; they glow once you have 3 crumbs). The snake hunts the nearest critter, eats crumbs too and grows one segment per crumb (and gets a little faster, but never as fast as you). Touch it and you're **left behind**. 90 seconds; whoever is still inside then is left behind too, and so is a player who loses their connection for more than 10 seconds. Escaping shows "🎉 You escaped! 2nd of 7", then you watch the others. The end screen lists the escape order (🥇🥈🥉…) and who was left behind, and the scoreboard keeps a **🐍 Snake escapes** tally per player (escapes / Part 3s played) until the host resets the scores. All the numbers live in `public/room.js` under `snake`.
+**Part 3: the Snake Pit** (only when the café is won), see below.
 
 The two-room maps live in each theme file under `twoLayouts` (2 per theme, randomly mirrored, so the exit room can be on either side). `rooms/two.js` builds and checks them.
+
+### 🐍 The Snake Pit (Two rooms, Part 3)
+
+The team score is already in; now it's **every critter for themselves**. Every player of the round (not someone who joined during it) gets a critter in a fully lit 20 x 12 pit with one big snake and no cats. Walk over **3 🍪 crumbs**, then dive into one of the **4 mouse holes** (one in each wall; they glow once you have 3 crumbs). The snake hunts the nearest critter, eats crumbs too and grows one segment per crumb (and gets a little faster, but never as fast as you). Touch it and you're **left behind**. 90 seconds; whoever is still inside then is left behind too, and so is a player who loses their connection for more than 10 seconds. Escaping shows "🎉 You escaped! 2nd of 7", then you watch the others. The end screen lists the escape order (🥇🥈🥉…) and who was left behind, and the scoreboard keeps a **🐍 Snake escapes** tally per player (escapes / Part 3s played) until the host resets the scores. All the numbers live in `public/room.js` under `snake`.
 
 ### 😈 Mafia
 
@@ -124,16 +138,26 @@ A who-is-who screen shows only the public jobs, never sides. Then each player's 
 
 **How it ends.** The **villains win** if the alarm hits 100% or the time runs out. The **crew wins** when the croissant carrier gets out. The end screen reveals the villains (and who switched the lights off, and when). If a round is called off (see More Runners), nobody's tally or points change, but the villains are still revealed.
 
-**Personal points** (mafia rounds only). Everybody earns points for playing their role well, so being a villain pays off too. The end screen lists each player's points and what earned them, instead of the team's points list. The team score is still recorded in the team history.
+**Personal points** (mafia rounds only). Everybody earns points for playing their role well, so being a villain pays off too. The end screen lists each player's points and what earned them, instead of the team's points list. The team score is still recorded in the team history. Every seat can reach about the same top score:
 
-| Who | Points |
-| --- | --- |
-| Everyone on the crew | heist won **+40** · yes vote on a lock-up that catches a villain **+20** (the player who started it counts as yes) |
-| Crew Runners, extra | found the croissant **+30** · carried it out **+30** · first read of each note **+5** · typed the right code **+20** |
-| Crew Mapper and Clue Keeper, extra | clean heist (croissant found and at most 1 empty container opened in the café) **+30** · the first code typed in the café was right **+20** |
-| Every villain | heist failed **+60** · each lights-out **+10** · each empty crate or wrong code they caused **+5** (at most 4 times) · never locked up **+30** · each crew player locked up by a vote **+20** |
-| Villain Mapper and Clue Keeper, extra | each empty container a crew Runner opened **+10** (at most 4 times) |
-| Penalty | crew voting yes on a lock-up of another crew player **-10** |
+| What happened | 😇 Crew Runner | 😇 Crew Mapper / Clue Keeper | 😈 Villain Runner | 😈 Villain Mapper / Clue Keeper |
+| --- | --- | --- | --- | --- |
+| The heist is won (the carrier gets out) | **+40** | **+40** | | |
+| The heist fails (alarm or time) | | | **+60** | **+60** |
+| Found the croissant | **+30** | | | |
+| Carried it out | **+30** | | | |
+| First to read a note (each note) | **+5** | | | |
+| Typed the right code | **+20** | | | |
+| Clean heist: croissant found, at most 1 empty container opened in the café | | **+30** | | |
+| The first code typed in the café was right | | **+20** | | |
+| Voted yes on a lock-up that caught a villain (each; the starter counts as yes) | **+20** | **+20** | | |
+| Voted yes on a lock-up of an innocent (each) | **-10** | **-10** | | |
+| Each lights-out (2 per round) | | | **+10** | |
+| Each empty crate or wrong code they caused (at most 4) | | | **+5** | |
+| Each crew player locked up by a vote | | | **+20** | **+20** |
+| Each empty container a crew Runner opened (at most 4) | | | | **+10** |
+| Never locked up | | | **+30** | **+30** |
+| **Best round** (1 villain; the crew catches them, or 1 innocent is locked up) | **155** | **110** | **150** | **150** |
 
 **The tally.** The scoreboard has a **🏅 Personal points** leaderboard (each player's points total, plus 😇 crew wins / rounds as crew and 😈 villain wins / rounds as villain). Reset scores clears it. All the numbers live in `public/room.js` under `mafia` (and `mafia.points`).
 
@@ -158,7 +182,7 @@ On alert (after a wrong container) the cat patrols 1.25x faster and chases 1.1x 
 
 Above the maps, the 🧩 **Team** strip shows every player and exactly what they hold (for example `📜 clues 1/2 · 🔢 🍓🐟🌙`, `🗺️ map`, `🗺️ map: back room`). Runner chips light up red while the cat chases them, and when they carry the croissant. A pill lists the containers that already turned out empty.
 
-Every round opens with a **who is who** screen: every player fades in one after another, name first and then their role (Runners first, then Clue Keepers and Mappers, with their room in Two rooms). The clock and the cat wait until it is over (about 1 second per player, at most about 9 seconds). Part 2 of Two rooms has no new intro: nobody changes job.
+Every round opens with a **who is who** screen: every player fades in one after another, name first and then their role (Runners first, then Clue Keepers and Mappers, with their room in Two rooms). The clock and the cat wait until it is over (about 1 second per player, at most about 9 seconds). Part 2 of Two rooms has no new intro: nobody changes job (with 😈 Mafia on it does, because the jobs are dealt fresh).
 
 Roles rotate every round ("Next round" button). With 3 players: Runner, Clue Keeper, Mapper.
 With 2 players: Runner and one player who sees every specialist screen. With 1 player (solo test) you are the Runner and also see every specialist screen.
@@ -185,14 +209,14 @@ WASD or arrow keys to move. Space or E opens a cupboard, reads a sticky note, or
 - `public/sound.js` the synthesized sound effects
 - `public/index.html` the page players see
 - `test/sim.js` automated multiplayer test, incl. a full door-code run with 2 runners in every layout
-- `test/ui.js` browser test with 3 real (headless) browser tabs, Classic and Two rooms
+- `test/ui.js` browser test with real (headless) browser tabs: Classic, Two rooms and Mafia
 - `.github/workflows/test.yml` runs all of it on GitHub for every push
 
 ## Testing
 
 `node test/sim.js` (add `--quick` for a faster run). `CCH_DEBUG=1` enables test mode (the cat is blind unless `CCH_CAT=1`); `CCH_ROOM=kitchen:3` forces a room and layout (debug only). More test-mode switches (with `CCH_DEBUG=1`): `CCH_MAFIA_MINUTE` (seconds per crate window), `CCH_MAFIA_VOTE` (seconds to vote), `CCH_LO_DELAY` (seconds before the lights go out), `CCH_LO_WAIT` (seconds between two lights-outs) and `CCH_DROP_SECONDS` (seconds before a Runner-less round is called off).
 
-## Known limits of v0.4
+## Known limits
 
 - One lobby per server. Everyone who opens the link joins the same game.
 - Hidden information is hidden on screen, not cryptographically: a teammate who opens browser dev tools can peek. It's a coffee break, so it runs on trust.
