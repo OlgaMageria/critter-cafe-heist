@@ -27,7 +27,7 @@ Keep `npm start` running, open a second terminal, and use ONE of these:
 - **VS Code**: Ports tab, forward port 3000, set visibility to Public.
 
 Paste the link into the Meet chat. Everyone opens it, picks a name and an animal, and the first person in
-(the 👑 host) picks a mode (**🥐 Classic** or **🚪🚪 Two rooms**, see below) and clicks **Start the heist!**.
+(the 👑 host) picks a mode (**🥐 Classic** or **🚪🚪 Two rooms**, see below), can flip the **😈 Mafia** switch (5+ players, see below) and clicks **Start the heist!**.
 
 - Up to **15 players**. Number 16 sees "Lobby full" and can try again when someone leaves.
 - Late? Open the link anyway. If a round is running you watch it (⏳ in the crew list) and get a role as soon as the host starts the next round.
@@ -85,6 +85,56 @@ Picked by the host in the waiting room (needs **5+ players**: 2 Runners, a Clue 
 
 The two-room maps live in each theme file under `twoLayouts` (2 per theme, randomly mirrored, so the exit room can be on either side). `rooms/two.js` builds and checks them.
 
+### 😈 Mafia
+
+A switch in the waiting room, next to the mode. The host flips it (it is greyed out under **5 players**). It works with **Classic** (the whole round is the mafia café) and with **Two rooms** (Part 1 and Part 3 stay as they are; Part 2, the café, is the mafia café). With the switch off, everything plays exactly as before.
+
+If fewer than 5 players are left when a round starts (Classic) or when Part 2 starts (Two rooms), that round has no mafia and the game says so: `😈 Mafia needs 5 players, so this round is without it.`
+
+**Who gets what.** Roles are dealt fresh: **1 Mapper, 1 Clue Keeper, everyone else a Runner.** Secret **villains** are mixed in, and they can have any seat:
+
+| Players | Villains |
+| --- | --- |
+| 5-6 | 1 |
+| 7-11 | 2 |
+| 12+ | 3 |
+
+A who-is-who screen shows only the public jobs, never sides. Then each player's own screen shows **😇 crew** or **😈 villain** (villains see who the other villains are). The villains want the heist to fail. The crew wants the croissant carrier out of the door.
+
+**Secret information, so every claim can be a lie.**
+
+- The Clue Keeper has all the croissant clues and **3 of the 6 decoder entries**. At least one symbol of the door code is not on that half.
+- Every Runner has **one true secret fact**, like `NOT the pink crate` or `🍓 = 4`. Villains get true facts too; whether to tell the truth is their choice. Every round at least one Runner has a crate fact and at least one has a fact from the Clue Keeper's half, so you can check each other.
+- **Sticky notes are private.** Only the Runner who reads a note sees its symbol. Everyone else sees `📝 Ana read note 2` and has to take their word for it.
+- A Runner's game view fits the screen without scrolling, with a panel (about 20% of the width) on the right: side, secret fact, the villain's trick, and the notes they have read.
+
+**What villains can do.**
+
+- Normal actions on purpose: a wrong crate, a wrong code, wasting time, lying.
+- **Lights-out (villain Runners only).** Each round every villain Runner gets a secret trigger: opening one particular crate (never the croissant's), reading one particular note, entering a hiding box, or opening the keypad. Doing it switches off **every Runner's flashlight for 3 s** (the Mapper's map goes dark too). Only the villain's own light stays on, and only on their own screen, so the others cannot tell who did it. A short 1 to 2 s delay passes first, so it cannot be linked to the action. Everybody just sees `💡 The lights went out!` (no name). A villain has **2 uses per round, at least 20 s apart**. A crate trigger still costs the usual alarm.
+
+**Keeping sabotage in check.**
+
+- **The croissant can be taken.** A Runner next to the carrier (within 1 tile) presses **Space / E** to take it: `🥐 Ben took the croissant from Ana`. A villain cannot grab it and stall.
+- **One container per Runner per café minute.** Minutes count from when the café starts. A second try in the same minute does nothing, and only that Runner sees `🐾 You can open another one in 0:23`.
+- **A wrong code blocks that Runner's keypad for 30 s.** Other Runners can still try (the usual 3 s block for everyone stays).
+- The timer gets longer with more Runners: **5:00 + 40 s per Runner beyond the first, at most +2:00** (in Two rooms the extra comes when Part 2 starts). The cat gets gentler as usual.
+
+**The lock-up vote.** Any player who is not locked up can start `🔒 Lock up Ana?`. Everyone in the round votes except the accused and players already locked up. The accused is locked up when **yes votes are more than half** of the voters (`floor(voters / 2) + 1`). You have **20 s** to vote, only one vote can run at a time, and the same player cannot be put up again for **30 s**. A locked Runner sits in a cage where they stand, cannot move or act, and drops the croissant at their feet if they carry it (anyone picks it up with Space / E). A locked Mapper or Clue Keeper keeps their screen but has no actions; on Meet it is on trust. Locking up an innocent costs nothing extra, and the accused's side stays secret until the end.
+
+**How it ends.** The **villains win** if the alarm hits 100% or the time runs out. The **crew wins** when the croissant carrier gets out. The end screen reveals the villains (and who switched the lights off, and when). If a round is called off (see More Runners), nobody's tally or points change, but the villains are still revealed.
+
+**Personal points** (mafia rounds only). Everybody earns points for playing their role well, so being a villain pays off too. The end screen lists each player's points and what earned them, instead of the team's points list. The team score is still recorded in the team history.
+
+| Who | Points |
+| --- | --- |
+| Everyone on the crew | heist won **+40** · yes vote on a lock-up that catches a villain **+20** (the player who started it counts as yes) |
+| Crew Runners, extra | found the croissant **+30** · carried it out **+30** · first read of each note **+5** · typed the right code **+20** |
+| Every villain | heist failed **+60** · each lights-out **+10** · each empty crate or wrong code they caused **+5** · never locked up **+20** |
+| Penalty | crew voting yes on a lock-up of another crew player **-10** |
+
+**The tally.** The scoreboard has a **🏅 Personal points** leaderboard (each player's points total, plus 😇 crew wins / rounds as crew and 😈 villain wins / rounds as villain). Reset scores clears it. All the numbers live in `public/room.js` under `mafia` (and `mafia.points`).
+
 ### More Runners
 
 Roles go round in a circle: Runner, Clue Keeper, Mapper, Clue Keeper, Runner, Clue Keeper, ...
@@ -121,6 +171,7 @@ WASD or arrow keys to move. Space or E opens a cupboard, reads a sticky note, or
 
 - `server.js` game server (lobby, roles, movement, guard cat, alarm, events, replay recording, hand-over, the Snake Pit)
 - `snake.js` the Snake Pit (Two rooms, Part 3): arena, crumbs, the snake's steering, growth and catches
+- `mafia.js` the Mafia café: sides, secret facts, lights-out, the lock-up vote, personal points and the tally
 - `scoring.js` round points, stars and the team scoreboard
 - `clues.js` clue generator (always gives 2 or 3 clues that point to exactly one cupboard)
 - `door.js` door-code generator (symbols, decoder card, 3-digit code)
@@ -137,7 +188,7 @@ WASD or arrow keys to move. Space or E opens a cupboard, reads a sticky note, or
 
 ## Testing
 
-`node test/sim.js` (add `--quick` for a faster run). `CCH_DEBUG=1` enables test mode (the cat is blind unless `CCH_CAT=1`); `CCH_ROOM=kitchen:3` forces a room and layout (debug only).
+`node test/sim.js` (add `--quick` for a faster run). `CCH_DEBUG=1` enables test mode (the cat is blind unless `CCH_CAT=1`); `CCH_ROOM=kitchen:3` forces a room and layout (debug only). More test-mode switches (with `CCH_DEBUG=1`): `CCH_MAFIA_MINUTE` (seconds per crate window), `CCH_MAFIA_VOTE` (seconds to vote), `CCH_LO_DELAY` (seconds before the lights go out), `CCH_LO_WAIT` (seconds between two lights-outs) and `CCH_DROP_SECONDS` (seconds before a Runner-less round is called off).
 
 ## Known limits of v0.4
 
