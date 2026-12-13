@@ -270,6 +270,185 @@ async function snakePit(browser) {
   }
 }
 
+// Mafia in the browser: 5 tabs at 1280 x 720 on their own server (blind cat, intro on, a 1 s café "minute" so a
+// round can be lost quickly). The lobby switch, the side card, the Runner panel, lights-out, the lock-up vote, the reveal.
+async function mafiaPage(browser) {
+  console.log('\n--- mafia in the browser ---');
+  const port = PORT - 3;
+  const srv = spawn('node', ['server.js'], { cwd: __dirname + '/..', env: { ...process.env, PORT: port, CCH_DEBUG: '1', CCH_INTRO: '1', CCH_MAFIA_MINUTE: '1' } });
+  await new Promise((res, rej) => {
+    let log = '';
+    const t = setTimeout(() => rej(new Error('server did not start: ' + log)), 10000);
+    srv.stdout.on('data', d => { log += d; if (log.includes('is running')) { clearTimeout(t); res(); } });
+  });
+  const errors = [], tabs = [];
+  try {
+    const open = async name => {
+      const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage();
+      const T = { name, page, start: null, last: null, secret: null, server: null, starts: 0, id: null };
+      page.on('console', m => { if (m.type() === 'error') errors.push(name + ': ' + m.text()); });
+      page.on('pageerror', e => errors.push(name + ': ' + e.message));
+      await page.routeWebSocket(/\/ws$/, ws => {
+        const server = ws.connectToServer(); T.server = server;
+        ws.onMessage(m => server.send(m));
+        server.onMessage(m => {
+          const j = JSON.parse(m);
+          if (j.t === 'start') { T.start = j; T.starts++; } else if (j.t === 's') T.last = j;
+          else if (j.t === 'secret') T.secret = j;
+          else if (j.t === 'lobby') T.id = j.you;
+          ws.send(m);
+        });
+      });
+      await page.goto('http://localhost:' + port);
+      await page.fill('#nameInput', name);
+      await page.click('#joinBtn');
+      await sleep(300);
+      tabs.push(T);
+    };
+    for (const name of ['Ana', 'Ben', 'Cleo', 'Dev']) await open(name);
+    const [host] = tabs;
+    await sleep(300);
+    ok(await host.page.isDisabled('#mafiaBtn') && (await host.page.getAttribute('#mafiaBtn', 'title')) === 'Mafia needs at least 5 players', 'with 4 players the Mafia switch is greyed out');
+    await open('Eli'); await sleep(300);
+    ok(await host.page.isEnabled('#mafiaBtn'), 'with 5 players the host can switch Mafia on');
+    ok(await tabs[1].page.isDisabled('#mafiaBtn'), 'only the host can click it');
+    await host.page.click('#mafiaBtn'); await sleep(400);
+    for (const t of tabs) {
+      ok((await t.page.textContent('#mafiaBtn')).includes('on') && (await t.page.textContent('#modeNote')).includes('😈 Mafia'), t.name + ' sees Mafia on');
+    }
+    await shot(host.page, '20-mafia-lobby');
+
+    const R0 = () => host.start.room;
+    const runnersOf = () => tabs.filter(t => t.start.role.isRunner);
+    const tp = async (T, x, y) => { T.server.send(JSON.stringify({ t: 'tp', x, y })); await sleep(200); };
+    const use = async T => { T.server.send(JSON.stringify({ t: 'interact' })); await sleep(250); };
+    const besides = async (T, s) => { const sp = spotsBeside(R0(), s)[0]; if (sp) await tp(T, sp[0], sp[1]); };
+    const ended = () => host.page.isVisible('#endOverlay');
+    // lose the round: every free Runner opens wrong crates (one a "minute" each) until the alarm is full
+    const bust = async () => {
+      const truth = host.start.debug.truth;
+      const empty = R0().solids.filter(s => s.kind === 'cupboard' && s.id !== truth);
+      const kp = R0().keypad, np = { left: [1, 0], right: [-1, 0], top: [0, 1], bottom: [0, -1] }[R0().exit.side];
+      for (let i = 0; i < 40 && !(await ended()); i++) {
+        const free = runnersOf().filter(t => !(host.last.lk || []).includes(t.id));
+        const T = free[i % free.length];
+        if (i < empty.length) { await besides(T, empty[i]); await use(T); }
+        else { await tp(T, kp.x + np[0], kp.y + np[1]); T.server.send(JSON.stringify({ t: 'code', code: host.start.debug.code === '111' ? '222' : '111' })); await sleep(400); }
+      }
+    };
+    const waitSide = async () => {
+      await Promise.all(tabs.map(t => t.page.waitForSelector('#sideCard', { state: 'visible', timeout: 20000 })));
+    };
+
+    // play rounds until a villain is a Runner (the lights-out trick needs one)
+    let round = 0, villain = null;
+    for (; round < 8; round++) {
+      const before = host.starts;
+      if (round === 0) await host.page.click('#startBtn');
+      else await host.page.click('#endBtns .btn.primary');
+      await sleep(600);
+      ok(tabs.every(t => t.starts === before + 1 && t.start.mafia === 1), 'round ' + (round + 1) + ' is a mafia round');
+      await waitSide();
+      const vids = host.start.debug.mafia.villains;
+      if (round === 0) {
+        for (const t of tabs) {
+          const txt = await t.page.textContent('#sideCard');
+          ok(vids.includes(t.id) ? txt.includes('😈 You are a villain') : txt.includes('😇 You are crew'), t.name + ' sees their side after the who-is-who: ' + txt.trim());
+        }
+        await shot(tabs.find(t => vids.includes(t.id)).page, '21-mafia-side-villain');
+        await shot(tabs.find(t => !vids.includes(t.id)).page, '21b-mafia-side-crew');
+      }
+      await tabs[0].page.waitForSelector('#sideCard', { state: 'hidden', timeout: 6000 });
+      villain = tabs.find(t => t.id === vids[0] && t.start.role.isRunner);
+      if (villain) break;
+      await bust();
+      ok(await ended(), 'round ' + (round + 1) + ' is lost (no villain Runner this time)');
+      ok(await host.page.isVisible('#villainsCard'), 'the end screen shows the villains');
+    }
+    ok(!!villain, 'a villain is a Runner (after ' + (round + 1) + ' rounds)');
+    if (!villain) return;
+    await sleep(500);
+    const R = R0();
+    const crew = runnersOf().filter(t => t !== villain);
+    const c1 = crew[0];
+    const mapper = tabs.find(t => (t.start.role.advisors || []).some(a => a.type === 'map'));
+    const keeper = tabs.find(t => (t.start.role.advisors || []).some(a => a.type === 'clue'));
+
+    // the Runner panel
+    ok(await c1.page.isVisible('#secretPanel'), 'a Runner has the secret panel');
+    ok((await c1.page.textContent('#secretPanel')).includes(c1.secret.fact.text), 'it shows their fact: ' + c1.secret.fact.text);
+    ok(!(await c1.page.textContent('#secretPanel')).includes('Villain trick'), 'a crew Runner has no trick box');
+    ok(await c1.page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 2), 'the Runner view fits 1280 x 720 without scrolling');
+    const vtxt = await villain.page.textContent('#secretPanel');
+    ok(vtxt.includes('💡 Villain trick') && vtxt.includes(villain.secret.trick.text) && vtxt.includes('(2 left)'), 'the villain sees their trick: ' + villain.secret.trick.text);
+    ok(await mapper.page.isVisible('#roleBadge .sidebadge') && !(await mapper.page.isVisible('#secretPanel')), 'the Mapper has a side badge and no panel');
+    await shot(c1.page, '22-mafia-runner');
+    await shot(villain.page, '22b-mafia-villain');
+    await shot(mapper.page, '22c-mafia-mapper');
+
+    // lights-out: the villain does their trigger
+    const darkAt = (T, sel, x, y) => T.page.$eval(sel, (c, p) => {
+      const k = c.width / p.W, d = c.getContext('2d').getImageData(Math.floor(p.x * k), Math.floor(p.y * k), 1, 1).data;
+      return d[0] < 60 && d[1] < 60 && d[2] < 80;
+    }, { W: R.W, x, y });
+    const posOf = T => T.last.rs[T.start.role.runnerIndex];
+    const near = T => { const p = posOf(T); return [p.x + (p.x < R.W / 2 ? 0.8 : -0.8), p.y]; };
+    ok(!(await darkAt(c1, '#shared', ...near(c1))), 'before: the crew Runner\'s own light is on');
+    const trig = host.start.debug.mafia.tricks[villain.id].trig;
+    if (trig.k === 'cup') await besides(villain, R.solids.find(s => s.id === trig.id));
+    else if (trig.k === 'note') await tp(villain, R.notes[trig.i].x, R.notes[trig.i].y);
+    else if (trig.k === 'pad') { const np = { left: [1, 0], right: [-1, 0], top: [0, 1], bottom: [0, -1] }[R.exit.side]; await tp(villain, R.keypad.x + np[0], R.keypad.y + np[1]); }
+    if (trig.k === 'box') { const b = R.boxes[trig.i]; await tp(villain, b.x + (b.w || 1) / 2, b.y + (b.h || 1) / 2); } else await use(villain);
+    for (let i = 0; i < 20 && c1.last.lo !== 1; i++) await sleep(50);
+    await sleep(150);
+    ok(c1.last.lo === 1, 'the lights went out (' + trig.k + ')');
+    ok(await darkAt(c1, '#shared', ...near(c1)), 'a crew Runner\'s screen is dark, their own light too');
+    ok(await darkAt(mapper, '#panels canvas', R.W / 2, R.H / 2), 'the Mapper\'s map is dark');
+    const vp = posOf(villain), vx = vp.x + (vp.x < R.W / 2 ? 0.8 : -0.8);
+    ok(!(await darkAt(villain, '#shared', vx, vp.y)), 'the villain still sees their own light');
+    await shot(c1.page, '23-mafia-dark');
+    await shot(mapper.page, '23b-mafia-dark-map');
+    await villain.page.keyboard.press('Escape');
+    await sleep(3200);
+
+    // the lock-up vote: the Clue Keeper accuses the villain, two others vote yes
+    await keeper.page.click('#lockBtn'); await sleep(200);
+    ok(await keeper.page.isVisible('#lockList'), 'the Lock up button opens a player list');
+    await keeper.page.click('#lockList button[data-id="' + villain.id + '"]'); await sleep(500);
+    const vname = villain.name;
+    for (const t of tabs) ok(await t.page.isVisible('#voteCard') && (await t.page.textContent('#voteCard')).includes(vname), t.name + ' sees the vote on ' + vname);
+    ok(!(await villain.page.isVisible('#voteCard .yes')), 'the accused cannot vote');
+    ok(!(await keeper.page.isVisible('#voteCard .yes')), 'the one who started it already counts as yes');
+    ok(/\d+ s/.test(await c1.page.textContent('#voteCard')), 'the vote card shows the seconds left');
+    await shot(c1.page, '24-mafia-vote');
+    const voters = tabs.filter(t => t !== villain && t !== keeper).slice(0, 2);
+    for (const t of voters) { await t.page.click('#voteCard .yes'); await sleep(300); }
+    ok((host.last.lk || []).includes(villain.id), 'two yes votes (and the starter) lock the villain up');
+    ok(!(await c1.page.isVisible('#voteCard')), 'the vote card goes away');
+    await shot(mapper.page, '25-mafia-locked');
+
+    // the end: villains revealed, personal points, the leaderboard
+    await bust();
+    ok(await ended(), 'the round ends');
+    await sleep(500);
+    const vc = await host.page.textContent('#villainsCard');
+    ok(await host.page.isVisible('#villainsCard') && vc.includes(vname) && vc.includes('locked up') && vc.includes('villains win'), 'the villains card: ' + vc);
+    const pts = await host.page.textContent('#points');
+    ok(pts.includes('🏅 Personal points') && tabs.every(t => pts.includes(t.name)), 'the personal points list everyone');
+    ok(!pts.includes('Round total'), 'instead of the team\'s points list');
+    ok((await host.page.textContent('#endMafia')).includes('😈'), 'the end screen has the personal leaderboard');
+    await sleep(800);
+    await shot(host.page, '26-mafia-end');
+    await host.page.click('#endBtns .ghost'); await sleep(600);
+    ok(await host.page.isVisible('#boardMafia') && (await host.page.textContent('#boardMafia')).includes(vname), 'the waiting room shows the personal leaderboard');
+    await shot(host.page, '27-mafia-board');
+    ok(errors.length === 0, 'no errors in the browser console (mafia)' + (errors.length ? ': ' + errors.join(' | ') : ''));
+  } finally {
+    for (const t of tabs) await t.page.context().close();
+    srv.kill();
+  }
+}
+
 (async () => {
   if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
   // test mode with a seeing guard, always the first kitchen layout
@@ -443,6 +622,7 @@ async function snakePit(browser) {
     ok(errors.length === 0, 'no errors in the browser console' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await twoRooms(browser);
     await snakePit(browser);
+    await mafiaPage(browser);
   } catch (e) { console.error(e); fails++; }
   await browser.close();
   srv.kill();

@@ -290,6 +290,32 @@
     }
   }
 
+  // Mafia: a locked-up Runner sits in a cage where they stand
+  function drawCage(ctx, rn) {
+    const px = rn.x * T, py = rn.y * T;
+    ctx.save();
+    rr(ctx, px - 19, py - 22, 38, 42, 7);
+    ctx.fillStyle = 'rgba(150,160,180,0.22)'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = INK; ctx.stroke();
+    ctx.strokeStyle = '#6f7882'; ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    [-11, -4, 4, 11].forEach(dx => { ctx.moveTo(px + dx, py - 21); ctx.lineTo(px + dx, py + 19); });
+    ctx.stroke();
+    ctx.restore();
+    emoji(ctx, '🔒', px + 18, py - 21, 15);
+  }
+  // Mafia: the croissant on the floor, where a locked-up carrier dropped it
+  function drawDropped(ctx, cd, tm) {
+    if (!cd) return;
+    const px = cd.x * T, py = cd.y * T + 4;
+    const g = ctx.createRadialGradient(px, py, 3, px, py, 22);
+    g.addColorStop(0, 'rgba(255,214,90,0.9)');
+    g.addColorStop(1, 'rgba(255,214,90,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(px, py, 22, 0, Math.PI * 2); ctx.fill();
+    emoji(ctx, '🥐', px, py + Math.sin((tm || 0) * 4) * 1.5, 22);
+  }
+
   // guard modes (same numbers as the server): 0 patrol, 1 chase, 2 investigate, 3 search, 4 return,
   // 5 sitting (it just caught someone and washes its paws for a moment)
   const GM = { patrol: 0, chase: 1, investigate: 2, search: 3, back: 4, sit: 5 };
@@ -425,6 +451,7 @@
   // ----- the shared "flashlight" view -----
   // opts.light: runner indexes whose flashlight is shown (a Runner sees only their own light);
   // leave it out to see all lights at once (what the specialists get).
+  // Mafia: opts.dark: lights out, no light at all; opts.locked: runner indexes in a cage
   function drawShared(ctx, S, V, opts) {
     ctx.clearRect(0, 0, W, H);
     drawBase(ctx, false);
@@ -433,18 +460,22 @@
     drawNotes(ctx, S, false);
     R.solids.forEach(s => { if (!isMiddle(s)) drawSolid(ctx, s, { opened: S && S.op && S.op[s.id] }); });
     drawMiddle(ctx, S, false, false);
+    const locked = (opts && opts.locked) || [];
+    drawDropped(ctx, S && S.cd, V && V.t);
     const rs = runnersOf(V);
     const tag = rs.length > 1;
     rs.forEach((rn, i) => {
       if (rn.out) return;
       const carry = !!(S && S.cro && S.car === i);
       drawRunner(ctx, rn, { hid: S && S.rs && S.rs[i] && S.rs[i].h, carry, key: keyOf(S, i), tm: V && V.t, popAge: carry ? (V && V.pop) : null, tag });
+      if (locked.indexOf(i) >= 0) drawCage(ctx, rn);
     });
     let lights = rs.filter(r => !r.out);
     if (opts && opts.light && opts.light.length) {
       const only = lights.filter(r => opts.light.indexOf(r.idx) >= 0);
       if (only.length) lights = only;
     }
+    if (opts && opts.dark) lights = [];
     // a cat shows up only inside a light on its own side of the middle wall
     catsOf(S, V).forEach(c => {
       if (lights.some(l => Math.hypot(c.x - l.x, c.y - l.y) < R.light + 0.4 && sameSide(c.x, l.x))) {
@@ -458,7 +489,9 @@
 
   // ----- Mapper: the whole room, labels, live runner dots -----
   // data.half (Two rooms, Part 1): this Mapper only sees that room (0 exit room, 1 back room); the other is dark
-  function drawMap(ctx, S, V, data) {
+  // o (Mafia): { dark: lights out, the whole map goes dark; locked: runner indexes in a cage }
+  function drawMap(ctx, S, V, data, o) {
+    o = o || {};
     const own = R.twoRoom && data && data.half != null ? R.halves[data.half] : null;
     const ownSide = own ? (own.x0 < R.middle ? -1 : 1) : 0;
     const shown = x => !own || sideOf(x) !== -ownSide; // the doorway counts for both rooms
@@ -492,6 +525,7 @@
       ctx.fillText('Another Mapper sees this room', (x0 + x1) / 2, H / 2 + 12);
       ctx.restore();
     }
+    drawDropped(ctx, S && S.cd, V && V.t);
     const rs = runnersOf(V);
     const tag = rs.length > 1;
     rs.forEach((rn, i) => {
@@ -500,8 +534,20 @@
       ctx.beginPath(); ctx.arc(rn.x * T, rn.y * T, 17, 0, Math.PI * 2); ctx.stroke();
       const carry = !!(S && S.cro && S.car === i);
       drawRunner(ctx, rn, { hid: S && S.rs && S.rs[i] && S.rs[i].h, carry, key: keyOf(S, i), tm: V && V.t, popAge: carry ? (V && V.pop) : null, tag });
+      if ((o.locked || []).indexOf(i) >= 0) drawCage(ctx, rn);
       if (S && S.rs && S.rs[i] && S.rs[i].c === 0) emoji(ctx, '🔌', rn.x * T + 16, rn.y * T - 18, 16);
     });
+    if (o.dark) {
+      // lights out: the Mapper sees nothing either (otherwise the Mapper keeps steering and the trick does nothing)
+      ctx.fillStyle = 'rgba(22,14,40,1)';
+      ctx.fillRect(0, 0, W, H);
+      emoji(ctx, '💡', W / 2, H / 2 - 22, 34);
+      ctx.save();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f4ecff'; ctx.font = '600 20px ' + FONT;
+      ctx.fillText('Lights out!', W / 2, H / 2 + 16);
+      ctx.restore();
+    }
   }
 
   // ----- Two rooms, Part 3: the Snake Pit (fully lit, no flashlights) -----
@@ -667,7 +713,13 @@
       const cur = f.r[i]; if (pen && cur && !(cur[2] & 4)) ctx.lineTo(cur[0] * T, cur[1] * T);
       ctx.stroke(); ctx.globalAlpha = 1;
     });
-    drawFx(ctx, evs.filter(e => t - e.at < FX_LIFE).map(e => ({ x: e.x, y: e.y, e: REPLAY_FX[e.k] || '✨', t0: e.at, big: e.k === 'pounce' || e.k === 'wrong' })), t);
+    const lo = evs.filter(e => e.k === 'lo' && t - e.at < 3).pop();
+    if (lo) {
+      const txt = 'lights out' + (lo.by ? ' by ' + lo.by : '');
+      emoji(ctx, '💡', W / 2 - txt.length * 3.6 - 12, 20, 16);
+      label(ctx, txt, W / 2, 20, 14, '#7a3fd0');
+    }
+    drawFx(ctx, evs.filter(e => t - e.at < FX_LIFE && e.k !== 'lo').map(e => ({ x: e.x, y: e.y, e: REPLAY_FX[e.k] || '✨', t0: e.at, big: e.k === 'pounce' || e.k === 'wrong' })), t);
     f.r.forEach((r, i) => {
       if (r[2] & 4) return;
       const info = (rp.runners || [])[i] || {};

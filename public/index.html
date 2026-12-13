@@ -199,10 +199,64 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
 .points .tot{font-weight:700;font-size:19px;border-top:2px solid var(--ink);margin-top:4px;padding-top:4px}
 .points .neg{color:#b4232a}
 
+/* Mafia: the lobby switch, the side card, the Runner's secret panel, the lock-up vote, the reveal */
+.mafiabtn{width:100%;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:17px;padding:8px;margin:0 0 12px;background:#fff}
+.mafiabtn small{font-size:12px;font-weight:600;opacity:.75}
+.mafiabtn.on{background:#e7d7ff;box-shadow:0 0 0 3px #9b6bff,0 4px 0 var(--ink)}
+.intro .sidecard{display:none}
+.intro.side h2,.intro.side .isub,.intro.side ul,.intro.side .igo{display:none}
+.intro.side .sidecard{display:block;animation:introIn .5s ease-out}
+.sidecard b{display:block;font-size:40px;color:#ffe9a8}
+.sidecard p{margin:8px 0 0;font-size:20px;color:#cbbbe8}
+.sidebadge{margin-left:8px;font-size:15px;padding:2px 10px;border-radius:999px;border:2px solid var(--ink);background:#fff;vertical-align:middle}
+.sidebadge.villain{background:#e7d7ff}
+body.mafiarun .brand{display:none}
+body.mafiarun .hud{padding-right:132px} /* the Sound button sits up there */
+body.mafiarun #app{padding-bottom:8px}
+body.mafiarun #sharedTitle,body.mafiarun #hint{display:none}
+.layout.mafia{grid-template-columns:minmax(0,4fr) minmax(0,1fr);align-items:stretch}
+.layout.mafia #panels{display:none}
+.layout.mafia #shared{margin:0 auto}
+.secret{contain:size;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.secret .sbox{border:3px solid var(--ink);border-radius:14px;padding:6px 10px;background:#fff;font-size:15px}
+.secret .sbox h4{margin:0 0 2px;font-size:15px}
+.secret .side{text-align:center;font-weight:700;font-size:20px;background:#c9f3d6}
+.secret .side.villain{background:#e7d7ff}
+.secret .side small{display:block;font-size:14px;font-weight:600}
+.secret .trick{background:#fff1b8}
+.secret .fact{font-weight:600;font-size:16px}
+.secret .dim{color:#7a5c4d}
+.secret .wait{background:#ffe0e0;font-weight:600}
+.secret .ctl{font-size:13px;color:#7a5c4d;margin-top:auto}
+.lockbtn{margin-left:auto;font:inherit;font-weight:700;font-size:17px;padding:4px 12px;border-radius:14px;border:3px solid var(--ink);background:#efe4ff;color:var(--ink);cursor:pointer;box-shadow:0 4px 0 var(--ink)}
+.lockbtn:disabled{opacity:.5;cursor:not-allowed}
+.mafiapop{position:fixed;z-index:26;background:var(--card);border:3px solid var(--ink);border-radius:18px;box-shadow:0 6px 0 rgba(74,51,40,.3);padding:12px 14px;text-align:center;width:min(300px,94vw)}
+#lockList{top:84px;left:50%;transform:translateX(-50%)}
+#lockList .who{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+#lockList .btn{font-size:16px;padding:6px 12px}
+#voteCard{right:16px;bottom:16px;background:#fff7e0}
+body.touch #voteCard{bottom:140px}
+#voteCard b{display:block;font-size:20px}
+#voteCard .counts{font-weight:600;margin:6px 0}
+#voteCard .btns{display:flex;gap:8px;justify-content:center}
+#voteCard .btn{font-size:16px;padding:6px 16px}
+#voteCard .btn.picked{box-shadow:0 0 0 3px #ff7aa8,0 4px 0 var(--ink)}
+.villains{background:#efe4ff;border:3px solid var(--ink);border-radius:14px;padding:8px 12px;margin-bottom:10px;font-size:16px}
+.villains h4{margin:0 0 4px}
+.villains .vrow{font-weight:600;font-size:17px}
+.villains .lk{font-size:13px;font-weight:700;background:var(--tomato);color:#fff;border-radius:8px;padding:0 6px;margin-left:6px}
+.villains .win{font-weight:700;margin-top:4px}
+.points .pp{display:block;border-bottom:1px dotted #d9c4b4;padding:4px 0}
+.points .pp .head{display:flex;justify-content:space-between;font-weight:700;font-size:16px}
+.points .pp .part{display:flex;justify-content:space-between;font-size:13px;color:#7a5c4d;padding:0 0 0 22px}
+.points .pp .part.neg{color:#b4232a}
+
 @media (max-width:900px){
   .endgrid{grid-template-columns:minmax(0,1fr)}
   .layout{grid-template-columns:minmax(0,1fr)}
   .layout #panels{order:-1}
+  .layout.mafia{grid-template-columns:minmax(0,1fr)}
+  .secret{contain:none}
 }
 </style>
 </head>
@@ -230,6 +284,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         <button id="modeClassic" class="btn"><span>🥐 Classic</span><small>one room, 1+ Runners</small></button>
         <button id="modeTwo" class="btn"><span>🚪🚪 Two rooms</span><small>2 Runners, 2 rooms, then the café</small></button>
       </div>
+    </div>
+    <button id="mafiaBtn" class="btn mafiabtn"><span>😈 Mafia: off</span><small>secret villains in the café, 5+ players</small></button>
+    <div id="hostStart" class="hidden">
       <button id="startBtn" class="btn primary" style="width:100%">Start the heist! 🥐</button>
       <p class="note" id="soloNote"></p>
     </div>
@@ -239,6 +296,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       <h4>🏆 Team scoreboard</h4>
       <div class="tally" id="boardTally"></div>
       <ul class="history" id="boardHistory"></ul>
+      <div class="hidden" id="boardMafia"><h4 style="margin-top:10px">🏅 Personal points</h4><div class="tally" id="boardMafiaList"></div></div>
       <div class="hidden" id="boardSnake"><h4 style="margin-top:10px">🐍 Snake escapes</h4><div class="tally" id="boardSnakeList"></div></div>
       <button id="resetBtn" class="btn ghost hidden" style="font-size:14px;padding:4px 12px;margin-top:8px">Reset scores</button>
     </div>
@@ -271,6 +329,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       <span class="pill hidden" id="outPill"></span>
       <span class="pill hidden" id="catPill"></span>
       <span class="pill" id="scorePill"></span>
+      <button class="lockbtn hidden" id="lockBtn" title="Start a vote to lock a player up">🔒 Lock up…</button>
     </div>
     <div class="team" id="team"></div>
     <div class="card dropbox hidden" id="dropBox"></div>
@@ -282,6 +341,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         <div class="pitrows hidden" id="pitRows"></div>
       </div>
       <div class="panels" id="panels"></div>
+      <aside class="card secret hidden" id="secretPanel"></aside>
     </div>
     <div class="reacts" id="reacts" title="Send a quick reaction to everybody"></div>
   </section>
@@ -298,6 +358,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     <p class="isub" id="introSub"></p>
     <ul id="introList"></ul>
     <div class="igo" id="introGo"></div>
+    <div class="sidecard" id="sideCard"></div>
   </div>
 </div>
 
@@ -318,12 +379,14 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
         </div>
       </div>
       <div class="endside">
+        <div class="villains hidden" id="villainsCard"></div>
         <div class="reveal" id="reveal"></div>
-        <h4>This round</h4>
+        <h4 id="pointsTitle">This round</h4>
         <div class="points" id="points"></div>
         <div class="hidden" id="snakeCard"><h4>🐍 Snake stage</h4><div id="snakeResult"></div></div>
         <h4>🏆 Team so far</h4>
         <div class="tally" id="endTally"></div>
+        <div class="hidden" id="endMafia"><h4>🏅 Personal points</h4><div class="tally" id="endMafiaList"></div></div>
         <div class="hidden" id="endSnake"><h4>🐍 Snake escapes</h4><div class="tally" id="endSnakeList"></div></div>
       </div>
     </div>
@@ -342,6 +405,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   <div class="pad" id="padBtns"></div>
   <p class="note" id="padNote">Type 3 digits, then Enter. Esc closes the keypad.</p>
 </div>
+
+<div class="mafiapop hidden" id="lockList"></div>
+<div class="mafiapop hidden" id="voteCard"></div>
 
 <div class="dpad" id="dpad">
   <span></span><button data-k="w">▲</button><span></span>
@@ -382,6 +448,8 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   let pit = false, pitKey = '', pitDone = '', bannerTimer = null, pitFresh = false; // Part 3 (pitFresh: no real state seen yet)
   let fxList = [], endMsg = null, rp = null;
   let lastBeat = 0, lastSec = -1;
+  // Mafia rounds (the start message says mafia: 1): my private secret, the round's team, my ballot on the open vote
+  let mafiaOn = false, mafiaRun = false, secret = null, sidePending = false, teamList = [], myBallot = '';
   const sharedCanvas = $('#shared');
   const sharedCtx = setupCanvas(sharedCanvas);
 
@@ -396,6 +464,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   }
   function show(name) {
     screen = name;
+    if (name !== 'game') document.body.classList.remove('mafiarun');
     if (name !== 'game') hideIntro(true);
     ['join', 'lobby', 'game'].forEach(n => $('#' + n).classList.toggle('hidden', n !== name));
   }
@@ -455,6 +524,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       case 's': onState(m); break;
       case 'toast': toast(m.text); break;
       case 'keypad': onKeypad(m); break;
+      case 'secret': onSecret(m); break;
       case 'end': hideIntro(true); showEnd(m); break;
       case 'ev': onEv(m); break;
       case 'roster': onRoster(m); break;
@@ -492,6 +562,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     if (screen === 'game') renderDrop();
     const isHost = lobby.hostId === lobby.you;
     $('#hostControls').classList.toggle('hidden', !isHost);
+    $('#hostStart').classList.toggle('hidden', !isHost);
     $('#waitNote').classList.toggle('hidden', isHost);
     const n = lobby.players.filter(p => p.connected).length;
     // the mode for the next round: the host picks it, everybody sees it
@@ -504,6 +575,16 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     $('#modeNote').textContent = two
       ? '🚪🚪 Mode: Two rooms. Two Runners, each in their own room, find two keys and help each other out. Each room has its own Mapper. Then the café: find the 🥐 and crack the code.' + (n < TWO_MIN ? ' (Needs ' + TWO_MIN + ' players: with fewer the round is Classic.)' : '')
       : '🥐 Mode: Classic. One room, find the croissant and crack the door code.';
+    // the Mafia switch: everybody sees it, only the host can flip it (and only with 5+ players, unless switching it off)
+    const MAFIA_MIN = R.mafia.min, mb = $('#mafiaBtn');
+    mb.classList.toggle('on', !!lobby.mafia);
+    mb.firstChild.textContent = '😈 Mafia: ' + (lobby.mafia ? 'on' : 'off');
+    mb.disabled = !isHost || (n < MAFIA_MIN && !lobby.mafia);
+    mb.title = n < MAFIA_MIN ? 'Mafia needs at least ' + MAFIA_MIN + ' players' : !isHost ? 'Only the host can switch Mafia on or off' : '';
+    if (lobby.mafia) {
+      $('#modeNote').append(' 😈 Mafia on: ' + (two ? 'in the café (Part 2) ' : '') + 'a few players are secret villains who want the heist to fail. Talk, compare what you know, and lock up who you suspect.'
+        + (n < MAFIA_MIN ? ' (Needs ' + MAFIA_MIN + ' players: with fewer the round has no villains.)' : ''));
+    }
     $('#soloNote').textContent = (n === 1 ? 'Solo test mode: you play the Runner and also see every specialist screen.' : n + ' players ready. Roles are handed out automatically.')
       + (n >= (lobby.max || 15) ? ' The crew is full (' + lobby.max + ' max).' : '');
   }
@@ -526,6 +607,19 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     box.innerHTML = '';
     rows.forEach(r => { const sp = document.createElement('span'); sp.textContent = r.avatar + ' ' + r.name + ' ' + r.escapes + '/' + r.played; box.appendChild(sp); });
   }
+  // the personal leaderboard of mafia rounds, in the server's order (scoring.js mafiaTable): points, then wins, then name
+  function mafiaTally(box, wrap, b) {
+    const wins = e => e.crew.won + e.villain.won;
+    const rows = Object.entries((b && b.mafia) || {}).map(([id, e]) => Object.assign({ id }, e))
+      .sort((x, y) => (y.points - x.points) || (wins(y) - wins(x)) || x.name.localeCompare(y.name));
+    wrap.classList.toggle('hidden', !rows.length);
+    box.innerHTML = '';
+    rows.forEach(r => {
+      const sp = document.createElement('span');
+      sp.textContent = r.avatar + ' ' + r.name + ' ' + r.points + ' pts · 😇 ' + r.crew.won + '/' + r.crew.played + ' · 😈 ' + r.villain.won + '/' + r.villain.played;
+      box.appendChild(sp);
+    });
+  }
   function renderBoard() {
     const b = lobby && lobby.board;
     $('#scorePill').textContent = '🏆 Team ' + (b ? b.total : 0) + ' pts' + (b && b.streak > 1 ? ' · 🔥' + b.streak : '');
@@ -542,12 +636,14 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       li.append(a, c); ul.appendChild(li);
     });
     snakeTally($('#boardSnakeList'), $('#boardSnake'), b);
+    mafiaTally($('#boardMafiaList'), $('#boardMafia'), b);
     $('#resetBtn').classList.toggle('hidden', lobby.hostId !== lobby.you);
   }
-  $('#resetBtn').onclick = () => { if (confirm('Reset the team scoreboard and the snake escapes?')) send({ t: 'resetScores' }); };
+  $('#resetBtn').onclick = () => { if (confirm('Reset the team scoreboard' + (lobby && lobby.board && Object.keys(lobby.board.mafia || {}).length ? ', the personal points' : '') + ' and the snake escapes?')) send({ t: 'resetScores' }); };
   $('#startBtn').onclick = () => send({ t: 'start' });
   $('#modeClassic').onclick = () => send({ t: 'mode', mode: 'classic' });
   $('#modeTwo').onclick = () => send({ t: 'mode', mode: 'two' });
+  $('#mafiaBtn').onclick = () => send({ t: 'setMafia', on: !(lobby && lobby.mafia) });
 
   // ----- game setup -----
   function clearInputs() { keys.clear(); lastDx = 0; lastDy = 0; }
@@ -675,7 +771,17 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       pbox.appendChild(card);
     });
     const solo = adv.length === 0;
-    $('#layout').classList.toggle('solo', solo);
+    mafiaOn = !!m.mafia; secret = null; sidePending = mafiaOn && !me.spectator; teamList = m.team || []; myBallot = '';
+    mafiaRun = mafiaOn && isRunner && solo; // a Runner of a mafia round: the view fits the screen, the secret panel on the right
+    $('#layout').classList.toggle('solo', solo && !mafiaRun);
+    $('#layout').classList.toggle('mafia', mafiaRun);
+    document.body.classList.toggle('mafiarun', mafiaRun);
+    $('#secretPanel').classList.toggle('hidden', !mafiaRun);
+    $('#secretPanel').innerHTML = '';
+    $('#lockBtn').classList.toggle('hidden', !mafiaOn || !!me.spectator);
+    $('#lockBtn').disabled = false;
+    sharedCanvas.style.maxWidth = '';
+    closeLockList(); renderVote(null);
     renderTeam(m.team);
     refreshRunnerUI();
     if (pit) updatePit({ tl: m.tl != null ? m.tl : m.timeLimit, need: m.need || 3, rs: (m.runners || []).map(() => ({ k: 0, st: 0, pl: 0 })) });
@@ -683,6 +789,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     renderBoard();
     renderDrop();
     show('game');
+    fitMafia();
     if (m.intro > 0) playIntro(m);
     else { hideIntro(true); SFX.play('start'); }
   }
@@ -694,9 +801,9 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     introTimers.forEach(clearTimeout); introTimers = [];
     introEnd = 0;
     const o = $('#introOverlay');
-    if (now) { o.classList.add('hidden'); o.classList.remove('out'); return; }
+    if (now) { o.classList.add('hidden'); o.classList.remove('out', 'side'); return; }
     o.classList.add('out');
-    introTimers.push(setTimeout(() => { o.classList.add('hidden'); o.classList.remove('out'); }, 380));
+    introTimers.push(setTimeout(() => { o.classList.add('hidden'); o.classList.remove('out', 'side'); }, 380));
   }
   function playPitIntro(m) {
     const total = 3.5, elapsed = Math.max(0, total - m.intro);
@@ -747,7 +854,23 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     go.style.animation = 'none'; void go.offsetWidth; go.style.animation = '';
     at(go, tm.last + 0.3);
     const o = $('#introOverlay'); o.classList.remove('hidden', 'out');
-    introTimers.push(setTimeout(() => { hideIntro(false); SFX.play('start'); }, m.intro * 1000));
+    introTimers.push(setTimeout(() => { SFX.play('start'); if (mafiaOn && secret && sidePending) showSide(); else hideIntro(false); }, m.intro * 1000));
+  }
+  // Mafia: after the who-is-who (or right away after a reload), each player's own screen shows their side for a moment
+  function showSide() {
+    if (!mafiaOn || !sidePending || !secret || introOn() || ended) return;
+    sidePending = false;
+    introTimers.forEach(clearTimeout); introTimers = [];
+    const c = $('#sideCard'); c.innerHTML = '';
+    const v = secret.side === 'villain';
+    const b = document.createElement('b'); b.textContent = v ? '😈 You are a villain' : '😇 You are crew';
+    const p = document.createElement('p');
+    const mates = (secret.partners || []).map(x => x.avatar + ' ' + x.name);
+    p.textContent = v ? (mates.length ? (mates.length > 1 ? 'Partners: ' : 'Partner: ') + mates.join(', ') : 'Make the heist fail without getting caught.')
+      : 'Get the croissant out, and find out who the villains are.';
+    c.append(b, p);
+    const o = $('#introOverlay'); o.classList.add('side'); o.classList.remove('hidden', 'out');
+    introTimers.push(setTimeout(() => hideIntro(false), 2500));
   }
   // team board: who is who and exactly which piece of the puzzle they hold
   function renderTeam(team) {
@@ -770,6 +893,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     runnersInfo = m.runners || runnersInfo;
     if (V) V.rs.forEach((v, i) => { if (runnersInfo[i]) { v.avatar = runnersInfo[i].avatar; v.name = runnersInfo[i].name; } });
     renderTeam(m.team);
+    if (m.team) teamList = m.team;
     dropKey = ''; renderDrop();
   }
 
@@ -842,6 +966,120 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     $('#actBtn').classList.toggle('on', on && !pit); // nothing to open in the Snake Pit
   }
 
+  // ----- Mafia: my secret (side, fact, trick, notes read), the lock-up vote -----
+  const SEAT = { runner: '🏃 Runner', map: '🗺️ Mapper', clue: '📜 Clue Keeper' };
+  const lockedIds = () => (mafiaOn && S && S.lk) || [];
+  const iAmLocked = () => lockedIds().includes(myId);
+  const inTeam = id => teamList.some(t => t.id === id);
+  const teamName = id => { const t = teamList.find(x => x.id === id); return t ? t.avatar + ' ' + t.name : 'someone'; };
+  function onSecret(m) {
+    if (!mafiaOn) return;
+    secret = m;
+    if (S && me && me.isRunner) S.nt = m.notes;
+    if (mafiaRun) renderSecret();
+    else if (me && !me.spectator) {
+      // Mapper / Clue Keeper: a small side badge next to the job
+      const rb = $('#roleBadge');
+      rb.querySelectorAll('.sidebadge').forEach(e => e.remove());
+      const sb = document.createElement('span'); sb.className = 'sidebadge' + (m.side === 'villain' ? ' villain' : '');
+      const mates = (m.partners || []).map(x => x.name);
+      sb.textContent = m.side === 'villain' ? '😈 villain' + (mates.length ? ' · partner' + (mates.length > 1 ? 's ' : ' ') + mates.join(', ') : '') : '😇 crew';
+      rb.appendChild(sb);
+    }
+    showSide();
+  }
+  function renderSecret() {
+    const sp = $('#secretPanel'), m = secret;
+    sp.innerHTML = '';
+    if (!m) return;
+    const box = (cls, title) => {
+      const d = document.createElement('div'); d.className = 'sbox ' + cls;
+      if (title) { const h = document.createElement('h4'); h.textContent = title; d.appendChild(h); }
+      sp.appendChild(d); return d;
+    };
+    const line = (d, txt, cls) => { const e = document.createElement('div'); e.textContent = txt; if (cls) e.className = cls; d.appendChild(e); return e; };
+    const v = m.side === 'villain';
+    const sd = box('side' + (v ? ' villain' : ''));
+    sd.textContent = v ? '😈 Villain' : '😇 Crew';
+    const mates = (m.partners || []).map(x => x.avatar + ' ' + x.name);
+    const sm = document.createElement('small');
+    sm.textContent = v ? (mates.length ? (mates.length > 1 ? 'Partners: ' : 'Partner: ') + mates.join(', ') : 'Make the heist fail') : 'Find the villains';
+    sd.appendChild(sm);
+    if (m.locked) line(box('wait'), '🔒 You are locked up for the rest of the café.');
+    line(box('fact', '🔒 Your fact'), m.fact ? m.fact.text : 'No fact this time.');
+    if (v && m.trick) {
+      const tb = box('trick', '💡 Villain trick');
+      line(tb, m.trick.text);
+      line(tb, '→ lights out ' + R.mafia.loTime + ' s (' + m.trick.left + ' left)');
+      if (m.trick.left > 0 && m.trick.wait > 0) line(tb, '⏳ ready again in ' + m.trick.wait + ' s', 'dim');
+    }
+    const nb = box('notes', '📝 Notes read');
+    const read = (m.notes || []).map((sym, i) => (sym ? '#' + (i + 1) + ' = ' + sym : null)).filter(Boolean);
+    if (read.length) read.forEach(t => line(nb, t)); else line(nb, 'None yet. Only you see what you read.', 'dim');
+    if (m.crateIn > 0) line(box('wait'), '🐾 next crate in ' + fmt(m.crateIn));
+    if (m.padIn > 0) line(box('wait'), '🔢 keypad in ' + m.padIn + ' s');
+    const ctl = document.createElement('div'); ctl.className = 'ctl';
+    ctl.textContent = 'Move: WASD or arrows. Space / E: open, read a note, use the keypad, take the 🥐 from a Runner next to you.';
+    sp.appendChild(ctl);
+  }
+  // a mafia Runner's view fits the window: the canvas is as wide as the height left over allows
+  function fitMafia() {
+    if (!mafiaRun || screen !== 'game') return;
+    const c = sharedCanvas, ch = c.getBoundingClientRect().height;
+    if (!ch) return;
+    const other = $('#app').getBoundingClientRect().height - ch;
+    const w = Math.max(240, Math.floor((window.innerHeight - other - 2) * D.W / D.H));
+    if (Math.abs((parseFloat(c.style.maxWidth) || 0) - w) > 1) c.style.maxWidth = w + 'px';
+  }
+  window.addEventListener('resize', fitMafia);
+  // the lock-up vote: a list to pick who, then a card for everybody while it runs
+  function closeLockList() { $('#lockList').classList.add('hidden'); }
+  $('#lockBtn').addEventListener('click', e => {
+    e.currentTarget.blur();
+    const box = $('#lockList');
+    if (!box.classList.contains('hidden')) return closeLockList();
+    box.innerHTML = '<b>🔒 Lock up who?</b><div class="who"></div><p class="note" style="margin:0">Most of the players must vote yes. Their side stays secret until the end.</p>';
+    const who = box.querySelector('.who');
+    teamList.filter(t => t.id !== myId && !lockedIds().includes(t.id)).forEach(t => {
+      const b = document.createElement('button'); b.className = 'btn ghost'; b.dataset.id = t.id;
+      b.textContent = t.avatar + ' ' + t.name;
+      b.onclick = () => { send({ t: 'vote', target: t.id }); closeLockList(); };
+      who.appendChild(b);
+    });
+    const x = document.createElement('button'); x.className = 'btn'; x.textContent = 'Cancel'; x.onclick = closeLockList;
+    who.appendChild(x);
+    box.classList.remove('hidden');
+  });
+  let voteKey = '';
+  function renderVote(v) {
+    const box = $('#voteCard');
+    if (!v || ended || !mafiaOn) { box.classList.add('hidden'); voteKey = ''; return; }
+    const k = v.by + '>' + v.target, can = inTeam(myId) && myId !== v.target && myId !== v.by && !iAmLocked();
+    if (k + can !== voteKey) {
+      voteKey = k + can;
+      if (!myBallot.startsWith(k + ':')) myBallot = '';
+      box.innerHTML = '<b></b><div class="note by"></div><div class="counts"></div><div class="btns"></div>';
+      box.querySelector('b').textContent = '🔒 Lock up ' + teamName(v.target) + '?';
+      box.querySelector('.by').textContent = 'asked by ' + teamName(v.by);
+      const bs = box.querySelector('.btns');
+      if (can) {
+        [['yes', '👍 Yes'], ['no', '👎 No']].forEach(([c, t]) => {
+          const b = document.createElement('button'); b.className = 'btn ' + c; b.textContent = t;
+          // pointerdown + preventDefault: never steal the keyboard focus from a Runner
+          b.addEventListener('pointerdown', e => { e.preventDefault(); send({ t: 'ballot', yes: c === 'yes' }); myBallot = k + ':' + c; renderVote(S && S.vote); });
+          bs.appendChild(b);
+        });
+      } else {
+        const n = document.createElement('div'); n.className = 'note'; n.style.margin = '0';
+        n.textContent = myId === v.target ? 'Everybody else votes on you.' : myId === v.by ? 'You started it: you count as a yes.' : iAmLocked() ? 'Locked players cannot vote.' : 'Only the players of this round vote.';
+        bs.appendChild(n);
+      }
+    }
+    box.querySelector('.counts').textContent = '👍 ' + v.yes + ' · 👎 ' + v.no + ' · needs ' + v.need + ' · ⏳ ' + v.left + ' s';
+    box.querySelectorAll('.btns .btn').forEach(b => b.classList.toggle('picked', myBallot === k + ':' + (b.classList.contains('yes') ? 'yes' : 'no')));
+    box.classList.remove('hidden');
+  }
+
   function fmt(t) { t = Math.max(0, Math.ceil(t)); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
   // the closer the alarm gets to full (and the clock to zero), the louder the screen gets
   function setDrama(al, tl, gm) {
@@ -910,6 +1148,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     if (ended) return;
     if (m.part === 3) return onPitState(m);
     if (m.cro && croAt === null) { croAt = performance.now(); }
+    if (mafiaOn && me && me.isRunner && secret) m.nt = secret.notes; // a Runner sees the notes they read (nobody else's)
     S = m;
     const cats = m.cats || [{ x: m.gx, y: m.gy }];
     if (!V) {
@@ -941,6 +1180,12 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     const unsure = myIdx >= 0 && m.rs[myIdx] ? m.rs[myIdx].w : m.gw;
     $('#sharedCard').classList.toggle('watched', !mine && !!unsure);
     if (myOut()) { closePad(); $('#hint').textContent = '🎉 You made it out! Cheer on your teammates and help them over Meet.'; }
+    if (mafiaOn) {
+      renderVote(m.vote);
+      $('#lockBtn').disabled = iAmLocked();
+      if (iAmLocked()) { closeLockList(); closePad(); }
+      fitMafia();
+    }
     refreshRunnerUI();
   }
 
@@ -1017,6 +1262,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   // ----- game events: a sound, a little animation where it happened, a shake for the loud ones -----
   function bump(sel) { const el = $(sel); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
   function onEv(m) {
+    if (m.k === 'lo') return; // lights-out: the dark screen and the toast say it all (it has no place on the map)
     SFX.play(EV_SOUND[m.k] || m.k);
     fxList = fxList.filter(f => now() - f.t0 < 2);
     fxList.push({ x: m.x, y: m.y, e: FX[m.k] || '✨', t0: now(), big: m.k === 'pounce' || m.k === 'wrong', cat: m.k === 'spotted' || m.k === 'lost' });
@@ -1070,6 +1316,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     endMsg = m;
     setDrama(0, 999, 0);
     $('#dropBox').classList.add('hidden');
+    closeLockList(); renderVote(null);
     if ($('#endOverlay').classList.contains('hidden')) SFX.play(m.win ? 'win' : 'lose');
     const who = m.runnerName;
     let title, text;
@@ -1105,18 +1352,24 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       rv.clues.forEach(c => { const li = document.createElement('li'); li.textContent = c; ul.appendChild(li); });
       line('📜 The clues were:').appendChild(ul);
     }
-    // points for this round
+    // points for this round (a mafia round: everybody's own points instead of the team's)
     const pb = $('#points'); pb.innerHTML = '';
-    if (!sc.parts.length) { const d = document.createElement('div'); d.textContent = 'No points this time.'; pb.appendChild(d); }
-    sc.parts.forEach(p => {
-      const d = document.createElement('div'); if (p.pts < 0) d.className = 'neg';
-      const a = document.createElement('span'); a.textContent = p.label;
-      const b = document.createElement('span'); b.textContent = (p.pts > 0 ? '+' : '') + p.pts;
-      d.append(a, b); pb.appendChild(d);
-    });
-    const tot = document.createElement('div'); tot.className = 'tot';
-    tot.innerHTML = '<span>Round total</span><span></span>'; tot.lastChild.textContent = '+' + sc.pts;
-    pb.appendChild(tot);
+    renderVillains(m.mafia);
+    $('#pointsTitle').classList.toggle('hidden', !!m.mafia);
+    mafiaTally($('#endMafiaList'), $('#endMafia'), m.board);
+    if (m.mafia) personalPoints(pb, m.mafia);
+    else {
+      if (!sc.parts.length) { const d = document.createElement('div'); d.textContent = 'No points this time.'; pb.appendChild(d); }
+      sc.parts.forEach(p => {
+        const d = document.createElement('div'); if (p.pts < 0) d.className = 'neg';
+        const a = document.createElement('span'); a.textContent = p.label;
+        const b = document.createElement('span'); b.textContent = (p.pts > 0 ? '+' : '') + p.pts;
+        d.append(a, b); pb.appendChild(d);
+      });
+      const tot = document.createElement('div'); tot.className = 'tot';
+      tot.innerHTML = '<span>Round total</span><span></span>'; tot.lastChild.textContent = '+' + sc.pts;
+      pb.appendChild(tot);
+    }
     if (m.board) tallyHTML($('#endTally'), m.board);
     snakeTally($('#endSnakeList'), $('#endSnake'), m.board);
     const sc3 = $('#snakeCard'), sr = $('#snakeResult');
@@ -1133,6 +1386,47 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     rp = m.replay && m.replay.frames && m.replay.frames.length ? { data: m.replay, rv, t: 0, playing: true, speed: 4 } : null;
     $('#replayCv').parentElement.classList.toggle('hidden', !rp);
     $('#rpSpeed').textContent = '4×'; $('#rpPlay').textContent = '⏸';
+  }
+  // the reveal of a mafia round: who the villains were, where they sat, who got locked up, who won
+  function renderVillains(mf) {
+    const box = $('#villainsCard'); box.innerHTML = '';
+    box.classList.toggle('hidden', !mf);
+    if (!mf) return;
+    const h = document.createElement('h4'); h.textContent = '😈 Villains'; box.appendChild(h);
+    (mf.villains || []).forEach(v => {
+      const d = document.createElement('div'); d.className = 'vrow';
+      d.textContent = v.avatar + ' ' + v.name + ' · ' + (SEAT[v.seat] || '');
+      if ((mf.locked || []).includes(v.name)) { const l = document.createElement('span'); l.className = 'lk'; l.textContent = '🔒 locked up'; d.appendChild(l); }
+      box.appendChild(d);
+    });
+    if ((mf.tricks || []).length) {
+      const t = document.createElement('div'); t.className = 'note'; t.style.margin = '2px 0 0';
+      t.textContent = '💡 Lights out: ' + mf.tricks.map(x => x.by + ' at ' + fmt(x.at)).join(' · ');
+      box.appendChild(t);
+    }
+    const w = document.createElement('div'); w.className = 'win';
+    w.textContent = mf.winner === 'crew' ? '😇 The crew wins!' : mf.winner === 'villains' ? '😈 The villains win!' : '🔌 Called off: nobody wins.';
+    box.appendChild(w);
+  }
+  // personal points: every player, highest first, with what earned them
+  function personalPoints(pb, mf) {
+    const h = document.createElement('h4'); h.textContent = '🏅 Personal points'; h.style.margin = '0 0 4px'; pb.appendChild(h);
+    const rows = (mf.points || []).slice().sort((a, b) => (b.pts - a.pts) || a.name.localeCompare(b.name));
+    if (!rows.length) { const d = document.createElement('div'); d.textContent = 'No points: the round was called off.'; pb.appendChild(d); return; }
+    rows.forEach(r => {
+      const d = document.createElement('div'); d.className = 'pp';
+      const hd = document.createElement('div'); hd.className = 'head';
+      const a = document.createElement('span'); a.textContent = (r.side === 'villain' ? '😈 ' : '😇 ') + r.avatar + ' ' + r.name + (lobby && r.id === lobby.you ? ' (you)' : '');
+      const b = document.createElement('span'); b.textContent = (r.pts > 0 ? '+' : '') + r.pts;
+      hd.append(a, b); d.appendChild(hd);
+      (r.parts || []).forEach(p => {
+        const l = document.createElement('div'); l.className = 'part' + (p.pts < 0 ? ' neg' : '');
+        const x = document.createElement('span'); x.textContent = p.label;
+        const y = document.createElement('span'); y.textContent = (p.pts > 0 ? '+' : '') + p.pts;
+        l.append(x, y); d.appendChild(l);
+      });
+      pb.appendChild(d);
+    });
   }
   $('#rpPlay').onclick = () => {
     if (!rp) return;
@@ -1186,7 +1480,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
     const d = dir();
     if (force || d.dx !== lastDx || d.dy !== lastDy) { lastDx = d.dx; lastDy = d.dy; send({ t: 'input', dx: d.dx, dy: d.dy }); }
   }
-  function canPlay() { return screen === 'game' && me && me.isRunner && !ended && !padOpen && !myOut() && !introOn(); }
+  function canPlay() { return screen === 'game' && me && me.isRunner && !ended && !padOpen && !myOut() && !introOn() && !iAmLocked(); }
 
   // ----- door keypad (Runner) -----
   let padOpen = false, padVal = '';
@@ -1235,6 +1529,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
   }
 
   window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !$('#lockList').classList.contains('hidden')) { closeLockList(); return; }
     if (padOpen) {
       if (e.key >= '0' && e.key <= '9' && e.key.length === 1) { e.preventDefault(); padKey(e.key); }
       else if (e.key === 'Backspace') { e.preventDefault(); padKey('back'); }
@@ -1331,10 +1626,18 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       // a Runner only sees their own flashlight; specialists (and Runners who are out) see all of them
       const own = (me && me.isRunner && !(me.advisors || []).length && !myOut() && myIdx >= 0) ? [myIdx] : null;
       const opts = own ? { light: own } : {};
+      // Mafia: caged Runners, and lights-out (everyone's screen goes dark, except the villain's own light on their screen)
+      const lockedIdx = mafiaOn && S ? runnersInfo.map((r, i) => (lockedIds().includes(r.id) ? i : -1)).filter(i => i >= 0) : [];
+      if (mafiaOn && S) {
+        if (S.lo > 0 && !(secret && secret.lit)) opts.dark = true;
+        if (lockedIdx.length) opts.locked = lockedIdx;
+      }
       // "E: open the red cupboard": what Space / E would do right now (decided by the same rules as the server)
       let btn = 'OPEN';
       if (!pit && canPlay() && S && V && S.rs[myIdx] && V.rs[myIdx]) {
-        const pr = RULES.promptText(D.getRoom(), RULES.interactTarget(D.getRoom(), S.rs[myIdx].x, S.rs[myIdx].y), S, myIdx);
+        const mx = S.rs[myIdx].x, my = S.rs[myIdx].y;
+        const extra = mafiaOn ? RULES.croissantTargets({ mf: S.mf, car: S.car, cd: S.cd, rs: S.rs, lockedIdx }, myIdx, mx, my, R.mafia.takeRange) : undefined;
+        const pr = RULES.promptText(D.getRoom(), RULES.interactTarget(D.getRoom(), mx, my, extra), S, myIdx);
         if (pr) {
           opts.prompt = { x: V.rs[myIdx].x, y: V.rs[myIdx].y, text: pr.text, done: pr.done, key: document.body.classList.contains('touch') ? '👆' : 'E' };
           btn = pr.btn;
@@ -1345,7 +1648,7 @@ body.critical #vignette{animation:throb .7s ease-in-out infinite}
       if (pit) D.drawSnakePit(sharedCtx, S, V, { me: myIdx });
       else D.drawShared(sharedCtx, S, V, opts);
       panels.forEach(p => {
-        D.drawMap(p.ctx, S, V, p.data);
+        D.drawMap(p.ctx, S, V, p.data, mafiaOn && S ? { dark: S.lo > 0, locked: lockedIdx } : undefined);
       });
     }
     if (ended && !$('#endOverlay').classList.contains('hidden')) drawReplayFrame(dt);
